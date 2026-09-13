@@ -1,7 +1,7 @@
 ---
 import Base from "@/layouts/Base.astro";
 import RecentPosts from "@/components/RecentPosts.astro";
-import RecentProjects from "@/components/RecentProjects.astro";
+// import RecentProjects from "@/components/RecentProjects.astro";
 import HeadingWithLink from "@/components/HeadingWithLink.astro";
 import About from "@/components/About.astro";
 import { baseURL } from "@/lib/url";
@@ -21,13 +21,13 @@ import { baseURL } from "@/lib/url";
       />
       <RecentPosts limit={3} />
     </section>
-    <section class="section-stack" aria-label="Recent projects">
+    <!-- <section class="section-stack" aria-label="Recent projects">
       <HeadingWithLink
         title="Recent projects"
         link="see all projects"
         href={`${baseURL}/projects`}
       />
       <RecentProjects />
-    </section>
+    </section> -->
   </main>
 </Base>
