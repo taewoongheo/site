@@ -2,14 +2,19 @@
 import { baseURL } from "@/lib/url";
 ---
 
-<div class="flex justify-between items-center md:hidden">
-  <div class="flex flex-row gap-2">
+<div class="flex justify-between items-start md:hidden">
+  <div class="flex flex-col items-start gap-1">
     <a href={`${baseURL}/`} class="animate-underline font-semibold text-lg"
-      >tw.heo</a
+      >Taewoong Heo</a
     >
-    <a href={`https://github.com/taewoongheo`}>
-      <img src={`${baseURL}/github.svg`} alt="Github" />
-    </a>
+    <div class="flex flex-row gap-1 -ml-[3px]">
+      <a href="https://github.com/taewoongheo">
+        <img src={`${baseURL}/github.svg`} alt="GitHub" />
+      </a>
+      <a href="https://x.com/taewoongheo_swe">
+        <img src={`${baseURL}/x.svg`} alt="X" />
+      </a>
+    </div>
   </div>
   <nav>
     <ul class="flex gap-4">
