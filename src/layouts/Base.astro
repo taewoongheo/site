@@ -13,6 +13,7 @@ interface Props {
   ogImage?: string | undefined;
   author?: string | undefined;
   isArticle?: boolean | undefined;
+  lang?: string | undefined;
 }
 
 const {
@@ -21,6 +22,7 @@ const {
   ogImage = "/images/profile.png",
   author = Constants.AUTHOR,
   isArticle = false,
+  lang = "en",
 } = Astro.props;
 
 const pageURL = new URL(Astro.url.pathname, Astro.site);
@@ -29,7 +31,7 @@ const ogImageURL = new URL(`${baseURL}${ogImage}`, Astro.site);
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang={lang}>
   <head>
     <!-- Global Metadata -->
     <meta charset="utf-8" />

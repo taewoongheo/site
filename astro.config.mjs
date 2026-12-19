@@ -14,6 +14,10 @@ import { remarkMark } from "remark-mark-highlight";
 export default defineConfig({
   site: "https://twheo.dev",
   base: "/",
+  redirects: {
+    // The Korean App Store page for naro links here.
+    "/services/ko": "/services/",
+  },
   integrations: [
     react(),
     expressiveCode({

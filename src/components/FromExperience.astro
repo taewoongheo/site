@@ -1,0 +1,184 @@
+---
+import Base from "@/layouts/Base.astro";
+import AppCard from "@/components/AppCard.astro";
+import HeadingWithLink from "@/components/HeadingWithLink.astro";
+import { baseURL } from "@/lib/url";
+
+interface Props {
+  lang: "ko" | "en";
+}
+
+const { lang } = Astro.props;
+
+const content = {
+  en: {
+    description: "fromexperience is the name Taewoong Heo publishes apps under.",
+    switchLabel: "한국어",
+    switchHref: `${baseURL}/services/`,
+    intro: "is the name I publish my apps under.",
+    author: "I'm Taewoong Heo, a software engineer based in South Korea.",
+    blogBefore: "I write about what I learn while building them on my ",
+    blogLink: "blog",
+    blogAfter: ".",
+    appsLink: "see all apps on the App Store",
+    store: "us",
+    apps: {
+      liftcode:
+        "Plan your workouts, record your sets, and decide what to lift next.",
+      env: "A one-tap focus timer that sets up app blocking, sound, and breaks for you.",
+      naro: "A logic puzzle where every guess gives you clues.",
+      enflo: "A focus timer that shows your concentration as moving particles.",
+    },
+    contact: "Questions, bug reports, and feedback about any app are welcome.",
+    info: {
+      name: ["Business name", "fromexperience (프롬익스피리언스)"],
+      owner: ["Owner", "Taewoong Heo"],
+      business: ["Business", "Application software development & supply"],
+      website: "Website",
+      email: "Email",
+    },
+  },
+  ko: {
+    description: "fromexperience는 허태웅이 앱을 출시할 때 쓰는 이름입니다.",
+    switchLabel: "English",
+    switchHref: `${baseURL}/services/en/`,
+    intro: "는 제가 앱을 출시할 때 쓰는 이름입니다.",
+    author: "저는 소프트웨어 엔지니어 허태웅입니다.",
+    blogBefore: "앱을 만들면서 배운 것은 ",
+    blogLink: "블로그",
+    blogAfter: "에 씁니다.",
+    appsLink: "App Store에서 모든 앱 보기",
+    store: "kr",
+    apps: {
+      liftcode: "운동을 계획하고, 세트를 기록하고, 다음 무게를 정하는 앱.",
+      env: "앱 차단, 소리, 휴식까지 한 번에 켜는 집중 타이머.",
+      naro: "시도할 때마다 단서를 얻는 로직 퍼즐.",
+      enflo: "몰입을 입자의 움직임으로 보여주는 타이머.",
+    },
+    contact: "앱에 대한 질문, 버그 제보, 의견을 보내 주세요.",
+    info: {
+      name: ["상호", "프롬익스피리언스 (fromexperience)"],
+      owner: ["대표", "허태웅"],
+      business: ["업종", "응용 소프트웨어 개발 및 공급업"],
+      website: "웹사이트",
+      email: "이메일",
+    },
+  },
+}[lang];
+
+const storeURL = `https://apps.apple.com/${content.store}`;
+
+const apps = [
+  {
+    title: "LIFT CODE",
+    description: content.apps.liftcode,
+    year: 2026,
+    category: "Fitness",
+    link: `${storeURL}/app/id6809895485`,
+  },
+  {
+    title: "env",
+    description: content.apps.env,
+    year: 2026,
+    category: "Productivity",
+    link: `${storeURL}/app/id6780160445`,
+  },
+  {
+    title: "naro",
+    description: content.apps.naro,
+    year: 2026,
+    category: "Games",
+    link: `${storeURL}/app/id6768538282`,
+  },
+  {
+    title: "enflo",
+    description: content.apps.enflo,
+    year: 2025,
+    category: "Productivity",
+    link: `${storeURL}/app/id6753640753`,
+  },
+];
+
+const info = [content.info.name, content.info.owner, content.info.business];
+---
+
+<Base
+  title="fromexperience — Taewoong Heo"
+  description={content.description}
+  lang={lang}
+>
+  <div class="w-full flex flex-col gap-12">
+    <section class="section-stack" aria-label="fromexperience">
+      <div class="flex flex-col items-start gap-1">
+        <h1 class="text-3xl font-bold">fromexperience</h1>
+        <a
+          href={content.switchHref}
+          hreflang={lang === "ko" ? "en" : "ko"}
+          class="animate-underline animate-opacity">{content.switchLabel}</a
+        >
+      </div>
+      <div class="prose break-keep">
+        <p>
+          <code>fromexperience</code>{lang === "en" && " "}{content.intro}
+          {content.author}
+        </p>
+        <p>
+          {content.blogBefore}<a href={`${baseURL}/blog`}>{content.blogLink}</a
+          >{content.blogAfter}
+        </p>
+      </div>
+    </section>
+
+    <section class="section-stack" aria-label="Apps">
+      <HeadingWithLink
+        title="Apps"
+        link={content.appsLink}
+        href={`${storeURL}/developer/id1769582151`}
+      />
+      <ul class="list-none p-0 m-0 section-stack break-keep">
+        {
+          apps.map((app) => (
+            <li>
+              <AppCard {...app} />
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+
+    <section class="section-stack" aria-label="Contact">
+      <h2 class="text-3xl font-bold">Contact</h2>
+      <p class="break-keep">{content.contact}</p>
+      <dl class="flex flex-col gap-3 break-keep">
+        {
+          info.map(([label, value]) => (
+            <div class="flex flex-col sm:flex-row">
+              <dt class="sm:w-40 shrink-0 text-gray-500">{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))
+        }
+        <div class="flex flex-col sm:flex-row">
+          <dt class="sm:w-40 shrink-0 text-gray-500">{content.info.website}</dt>
+          <dd><a href="https://twheo.dev" class="underline">twheo.dev</a></dd>
+        </div>
+        <div class="flex flex-col sm:flex-row">
+          <dt class="sm:w-40 shrink-0 text-gray-500">{content.info.email}</dt>
+          <dd><a id="contact-email" class="underline"></a></dd>
+        </div>
+      </dl>
+    </section>
+  </div>
+</Base>
+
+<script>
+  // Assembled at runtime to keep the address away from scrapers.
+  // ClientRouter runs module scripts only once, so refill it on every page load.
+  document.addEventListener("astro:page-load", () => {
+    const a = document.querySelector<HTMLAnchorElement>("#contact-email");
+    if (!a) return;
+    const e = ["liftcode", "twheo.dev"].join("@");
+    a.href = "mailto:" + e;
+    a.textContent = e;
+  });
+</script>
