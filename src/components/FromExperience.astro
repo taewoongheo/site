@@ -15,11 +15,6 @@ const content = {
     description: "fromexperience is the name Taewoong Heo publishes apps under.",
     switchLabel: "한국어",
     switchHref: `${baseURL}/services/`,
-    intro: "is the name I publish my apps under.",
-    author: "I'm Taewoong Heo, a software engineer based in South Korea.",
-    blogBefore: "I write about what I learn while building them on my ",
-    blogLink: "blog",
-    blogAfter: ".",
     appsLink: "see all apps on the App Store",
     store: "us",
     apps: {
@@ -42,11 +37,6 @@ const content = {
     description: "fromexperience는 허태웅이 앱을 출시할 때 쓰는 이름입니다.",
     switchLabel: "English",
     switchHref: `${baseURL}/services/en/`,
-    intro: "는 제가 앱을 출시할 때 쓰는 이름입니다.",
-    author: "저는 소프트웨어 엔지니어 허태웅입니다.",
-    blogBefore: "앱을 만들면서 배운 것은 ",
-    blogLink: "블로그",
-    blogAfter: "에 씁니다.",
     appsLink: "App Store에서 모든 앱 보기",
     store: "kr",
     apps: {
@@ -108,26 +98,14 @@ const info = [content.info.name, content.info.owner, content.info.business];
   lang={lang}
 >
   <div class="w-full flex flex-col gap-12">
-    <section class="section-stack" aria-label="fromexperience">
-      <div class="flex flex-col items-start gap-1">
-        <h1 class="text-3xl font-bold">fromexperience</h1>
-        <a
-          href={content.switchHref}
-          hreflang={lang === "ko" ? "en" : "ko"}
-          class="animate-underline animate-opacity">{content.switchLabel}</a
-        >
-      </div>
-      <div class="prose break-keep">
-        <p>
-          <code>fromexperience</code>{lang === "en" && " "}{content.intro}
-          {content.author}
-        </p>
-        <p>
-          {content.blogBefore}<a href={`${baseURL}/blog`}>{content.blogLink}</a
-          >{content.blogAfter}
-        </p>
-      </div>
-    </section>
+    <header class="flex flex-col items-start gap-1">
+      <h1 class="text-4xl font-bold">fromexperience</h1>
+      <a
+        href={content.switchHref}
+        hreflang={lang === "ko" ? "en" : "ko"}
+        class="animate-underline animate-opacity">{content.switchLabel}</a
+      >
+    </header>
 
     <section class="section-stack" aria-label="Apps">
       <HeadingWithLink
