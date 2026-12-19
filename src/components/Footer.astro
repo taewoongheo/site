@@ -10,11 +10,13 @@
     class="underline hover:text-gray-800 transition-colors duration-300"
   ></a>
   <script>
-    const a = document.getElementById("email-link");
-    if (a) {
+    // ClientRouter runs module scripts only once, so refill it on every page load.
+    document.addEventListener("astro:page-load", () => {
+      const a = document.querySelector<HTMLAnchorElement>("#email-link");
+      if (!a) return;
       const e = ["tw.heo24", "gmail.com"].join("@");
       a.href = "mailto:" + e;
       a.textContent = e;
-    }
+    });
   </script>
 </footer>
