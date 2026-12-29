@@ -1,0 +1,163 @@
+---
+title: "Choosing a JPA Inheritance Strategy for a Timeline Query"
+tag: "JPA"
+pubDate: "2026-12-29"
+description: "I compared three JPA inheritance strategies for a workout log timeline by query performance and constraints, and chose joined."
+lang: "en"
+---
+
+import LineChart from "@/components/LineChart";
+
+I have two tables for workout records, workout_log and rest_log. Each user builds up a few hundred records. Both tables belong to the same domain, a log, so they share columns such as id and completed_at. And because they are records, I also need a timeline query that reads workout and rest rows together, ordered by completed_at.
+
+When tables share columns, JPA usually gives three options.
+
+- single table
+- joined
+- table per class
+
+The short version is that I chose the joined strategy. At first I expected query performance to decide between the strategies. But when I measured it, the difference between the three stayed under my 100 ms threshold even with 20 types. So I chose by constraints and extensibility instead of query performance.
+
+I used PostgreSQL as the database.
+
+## Two criteria: query performance and constraints
+
+I made the requirements around the timeline query more specific.
+
+- There are two subtype tables today, workout_log and rest_log. Tables such as stretch or injury may be added later.
+- workout_log has one column of its own, exercise_id. rest_log has none.
+
+The timeline query reads both types at once, so the SQL that goes out depends on the strategy. That made query performance my first criterion. Types and columns can grow, so extensibility and constraints were the second.
+
+## Prediction: single table is fastest, joined is slowest
+
+Suppose the query reads the latest 20 records in timeline order. On efficiency alone, single table is the best option. Shared columns and type-specific columns all sit in one table, so with an index it only has to read 20 rows.
+
+The joined strategy puts shared columns in a parent table and type-specific columns in subtype tables, so an insert sends one more query.
+
+With joined, reading by the parent type, as the timeline does, also takes more than one table. The parent table alone can't tell whether a row is a workout or a rest. So Hibernate reads 20 rows from the parent table and then left joins the subtype tables on each row's primary key. It is one SQL statement, but inside it there are 20 x (number of subtype tables) primary key lookups.
+
+Table per class keeps the shared columns in every subtype table, so for a timeline query Hibernate combines the tables with union all.
+
+```sql
+-- shortened from the SQL Hibernate generates
+select *
+from (
+  select id, user_id, completed_at, exercise_id, 1 as clazz_
+  from workout_log
+  union all
+  select id, user_id, completed_at, null, 2 as clazz_
+  from rest_log
+) t
+where user_id = ?
+order by completed_at desc
+fetch first ? rows only;
+```
+
+This does not mean it merges every row and then cuts 20. PostgreSQL uses an execution node called Merge Append. It pulls one row at a time from each table in reverse index order (Index Scan Backward), compares them, and fills the 20. So it reads about as many rows as the number of subtype tables plus 20. Without an index it has to read every row to sort them.
+
+So in theory the order of efficiency is single table > table per class > joined. But I still had to check whether, in my situation, this difference was a meaningful criterion for choosing between the three.
+
+## Measured: the gap passes 100 ms only at 150,000 rows per read
+
+I measured how much data it takes before the three strategies actually differ. I set the threshold for a meaningful difference at 100 ms.
+
+> The 100 ms threshold comes from Jakob Nielsen's [Response Times: The 3 Important Limits](https://www.nngroup.com/articles/response-times-3-important-limits/). 0.1 second is the limit for a user to feel that the system reacted instantly.
+
+I loaded the same 1 million rows into the tables of each strategy and read one user's latest records with the SQL Hibernate actually sends. Each value is the average time seen from the app, from sending the query to receiving the entities. The environment is PostgreSQL 17 in local Docker. I kept two subtype tables, as I have now, and measured while increasing the number of rows read at once.
+
+<LineChart
+  client:load
+  lang="en"
+  title="Query time by rows read at once"
+  subtitle="2 subtype tables, 1 million rows in total. Average time seen from the app"
+  xLabel="Rows read at once"
+  xUnit="rows"
+  unit="ms"
+  x={[20, 1000, 5000, 10000, 20000, 30000, 50000, 100000, 120000, 130000, 150000, 200000]}
+  xTicks={[0, 50000, 100000, 150000, 200000]}
+  yTicks={[0, 100, 200, 300, 400]}
+  series={[
+    {
+      name: "single table",
+      values: [0.433, 1.342, 4.112, 8.377, 18.185, 30.929, 49.966, 100.76, 132.766, 156.56, 168.944, 236.555],
+    },
+    {
+      name: "table per class",
+      values: [0.335, 1.325, 4.779, 9.226, 20.573, 31.637, 53.655, 108.493, 136.238, 149.483, 180.969, 253.409],
+    },
+    {
+      name: "joined",
+      values: [0.475, 5.712, 17.44, 25.58, 37.493, 53.715, 94.73, 174.701, 226.525, 243.066, 289.993, 382.257],
+    },
+  ]}
+  gaps={[{ x: 150000, from: "joined", to: "single table", label: "121 ms apart" }]}
+/>
+
+Up to 130,000 rows read at once, the difference stayed under 100 ms. It first went over at 150,000 rows. In my case, a workout record is added once a day, twice at most. Even after 10 years one person has about 7,000 records. A single read can't exceed that person's total records, so I concluded that using joined makes no meaningful difference in efficiency.
+
+I also tested what happens as the number of subtype tables grows, because the part of joined that hurts efficiency was the left join.
+
+I fixed the number of rows read at once at 20.
+
+<LineChart
+  client:load
+  lang="en"
+  title="Query time by number of subtype tables"
+  subtitle="20 rows at once, 1 million rows in total. Average time seen from the app"
+  xLabel="Number of subtype tables"
+  xUnit="tables"
+  unit="ms"
+  x={[2, 5, 10, 20]}
+  xTicks={[0, 5, 10, 15, 20]}
+  yTicks={[0, 20, 40, 60]}
+  series={[
+    { name: "single table", values: [0.433, 0.422, 0.43, 0.43] },
+    { name: "table per class", values: [0.335, 0.39, 0.47, 0.714] },
+    { name: "joined", values: [0.475, 1.847, 9.498, 52.495] },
+  ]}
+  note={{ x: 20, y: 52.495, text: "50.6 of 52.5 ms is planning" }}
+/>
+
+In the results, the joined query time grew more than 5 times each time the number of subtype tables doubled. That is much steeper than when I increased the rows read at once. But the added time was not spent executing the joins. It was the time the database spent planning the query. With 20 subtype tables, execution took 0.7 ms and planning took 50.6 ms. So when judging the efficiency of joined, the number of tables comes before the amount of data. Even so, at 20 tables it took 52.5 ms, which was within the threshold.
+
+## The remaining criterion is constraints
+
+The next thing to check was constraints. I compared what each strategy does well and badly.
+
+### single table
+
+Rows of every type are in one table, so a type-specific column can't have a not null constraint. The column has to be empty in rows of the other types. So every time a type or a column is added, a check constraint has to be added with it.
+
+```sql
+exercise_id uuid,
+check (type <> 'WORKOUT' or exercise_id is not null)
+```
+
+- The constraint that exercise_id must be empty for rest_log still has to be added separately.
+
+Also, even if another table wants a foreign key that points only to workout records, the database can't prevent a situation where that key points to a rest row. To prevent it, the table needs a unique constraint on id and type together, and the other table has to reference it with a composite foreign key. Then every referencing table gains a type column.
+
+Lastly, for extensibility, a new type means using ALTER to add columns and a CHECK to the existing table that holds every record. So the cost of a migration can grow.
+
+### joined
+
+With joined, type-specific columns live in their own tables, so a not null constraint can be applied directly. The primary key itself is in the parent table, so a foreign key can point to one record regardless of its type, and ids never overlap between types (every id goes through the parent table's primary key). So constraints can be added more clearly and safely than with single table.
+
+One thing to watch is a native query that inserts into the parent table only, without going through Hibernate. But through Hibernate, this problem doesn't come up. The parent table in joined is usually modeled as an abstract class, and an abstract class can't be created with new, so there is no way to insert a row into the parent table only. In other words, the one enforcing this constraint has moved from the database to the app (Hibernate), and that is worth keeping in mind.
+
+### table per class
+
+As with joined, not null constraints can go on the subtype tables. But each subtype table has its own primary key, so there is no way to make a foreign key that points to one record regardless of its type. The other table needs one foreign key column per type, and a check that exactly one of them is filled. Each new type adds a column to every such table.
+
+Ids can also overlap. The tables cover the same log domain but they are separate tables, so the database treats overlapping ids as normal. That rules out an auto increment strategy.
+
+Finally, a constraint on a shared column has to be written again in every subtype table.
+
+## I chose joined
+
+In the end I chose joined. Query performance, which I first thought was the important part, showed no meaningful difference. Joined did slow down sharply as types were added, but even at 20 it stayed within the 100 ms threshold, and with 5 subtype tables reading 1,000 rows the difference was also within 100 ms. So I decided by constraints.
+
+With joined, a new type means adding one subtype table, and a new column means changing only that type's table. Other tables aren't affected. Up to this point table per class is the same. What separated the two was the shared columns. When a constraint on a shared column changes, table per class has to change every table, but joined changes only the parent table. So I judged joined to be easier to maintain.
+
+One caveat remains. If a native query inserts into the parent table only, without going through Hibernate, the database can't stop a record that has no row in a subtype table. That needs care.
