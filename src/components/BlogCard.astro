@@ -1,26 +1,44 @@
 ---
+import { type Locale } from "@/lib/i18n";
+import { type Post, postPath, tagPath } from "@/lib/posts";
 import { formatPostDate } from "@/lib/time";
-import { baseURL } from "@/lib/url";
 
+interface Props {
+  post: Post;
+  /** Language of the list this card is in. */
+  locale: Locale;
+}
+
+const { post, locale } = Astro.props;
 const {
-  post: {
+  slug,
+  lang,
+  entry: {
     data: { title, pubDate, tag, description },
   },
-  slug,
-} = Astro.props;
+} = post;
 
 const formattedDate = formatPostDate(pubDate);
+// A post that exists only in English is also listed on the Korean pages.
+const inOtherLanguage = lang !== locale;
 ---
 
 <div class="relative">
   <div class="relative z-10 bg-(--bg) animate-card-translate blog-card">
-    <a href={`${baseURL}/blog/${slug}`} class="absolute inset-0 z-10"></a>
-    <div>
+    <a href={postPath(slug, locale)} class="absolute inset-0 z-10"></a>
+    <div lang={lang}>
       <div
         transition:name={`${slug}-header`}
-        class="bg-gray-900 rounded-tl-sm rounded-tr-sm px-4 py-1"
+        class="bg-gray-900 rounded-tl-sm rounded-tr-sm px-4 py-1 flex justify-between items-baseline gap-3"
       >
         <h3 transition:name={`${title}-${slug}`} class="text-white">{title}</h3>
+        {
+          inOtherLanguage && (
+            <span class="text-white/60 text-xs" title="Written in English">
+              {lang.toUpperCase()}
+            </span>
+          )
+        }
       </div>
       <div
         transition:name={`${slug}-content`}
@@ -44,7 +62,7 @@ const formattedDate = formatPostDate(pubDate);
     </div>
 
     <a
-      href={`${baseURL}/blog/tags/${tag}`}
+      href={tagPath(tag, locale)}
       class="absolute bottom-0 right-0 mr-[1.1rem] mb-[0.65rem] z-20 animate-opacity"
     >
       <span transition:name={`${tag}-${slug}`} class="animate-underline">

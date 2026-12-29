@@ -1,0 +1,15 @@
+---
+import { render } from "astro:content";
+import Blog from "@/layouts/Blog.astro";
+import { type PostPageProps } from "@/lib/posts";
+
+type Props = PostPageProps;
+
+const { Content } = await render(Astro.props.post.entry);
+---
+
+<Blog {...Astro.props}>
+  <article class="prose font-sans">
+    <Content />
+  </article>
+</Blog>

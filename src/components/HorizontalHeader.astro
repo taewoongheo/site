@@ -1,11 +1,28 @@
 ---
+import LangSwitch from "@/components/LangSwitch.astro";
+import {
+  type Alternates,
+  DEFAULT_LOCALE,
+  type Locale,
+  localizePath,
+} from "@/lib/i18n";
 import { baseURL } from "@/lib/url";
+
+interface Props {
+  locale?: Locale | undefined;
+  lang?: string | undefined;
+  alternates?: Alternates | undefined;
+}
+
+const { locale, lang, alternates = {} } = Astro.props;
+const linkLocale = locale ?? DEFAULT_LOCALE;
 ---
 
 <div class="flex justify-between items-start md:hidden">
   <div class="flex flex-col items-start gap-1">
-    <a href={`${baseURL}/`} class="animate-underline font-semibold text-lg"
-      >Taewoong Heo</a
+    <a
+      href={localizePath("/", linkLocale)}
+      class="animate-underline font-semibold text-lg">Taewoong Heo</a
     >
     <div class="flex flex-row gap-1 -ml-[3px]">
       <a href="https://github.com/taewoongheo">
@@ -16,14 +33,26 @@ import { baseURL } from "@/lib/url";
       </a>
     </div>
   </div>
-  <nav>
-    <ul class="flex gap-4">
-      <li>
-        <a href={`${baseURL}/blog`} class="animate-underline">Blog</a>
-      </li>
-      <li>
-        <a href={`${baseURL}/projects`} class="animate-underline">Projects</a>
-      </li>
-    </ul>
-  </nav>
+  <div class="flex flex-col items-end gap-1">
+    <nav>
+      <ul class="flex gap-4">
+        <li>
+          <a href={localizePath("/blog", linkLocale)} class="animate-underline"
+            >Blog</a
+          >
+        </li>
+        <li>
+          <a href={`${baseURL}/projects`} class="animate-underline">Projects</a>
+        </li>
+      </ul>
+    </nav>
+    {
+      locale && (
+        <LangSwitch
+          current={lang === "en" ? "en" : "ko"}
+          alternates={alternates}
+        />
+      )
+    }
+  </div>
 </div>

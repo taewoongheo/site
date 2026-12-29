@@ -1,33 +1,47 @@
 ---
 import Base from "@/layouts/Base.astro";
+import { type PostPageProps, tagPath } from "@/lib/posts";
 import { formatPostDate } from "@/lib/time";
-import { baseURL } from "@/lib/url";
 
+type Props = PostPageProps;
+
+const { post, locale, alternates } = Astro.props;
 const {
-  post: {
-    id,
+  slug,
+  lang,
+  entry: {
     data: { title, pubDate, description, tag },
   },
-} = Astro.props;
+} = post;
 
 const formattedDate = formatPostDate(pubDate);
+// An English-only post is also served under /ko. Its English URL is the real one.
+const canonical = lang !== locale ? alternates[lang] : undefined;
 ---
 
-<Base title={title} description={description} isArticle={true}>
+<Base
+  title={title}
+  description={description}
+  isArticle={true}
+  locale={locale}
+  lang={lang}
+  alternates={alternates}
+  canonical={canonical}
+>
   <div class="w-full flex flex-col gap-10">
     <div class="flex flex-col gap-4">
-      <h1 transition:name={`${title}-${id}`} class="text-4xl font-bold">
+      <h1 transition:name={`${title}-${slug}`} class="text-4xl font-bold">
         {title}
       </h1>
-      <div transition:name={`${description}-${id}`} class="prose">
+      <div transition:name={`${description}-${slug}`} class="prose">
         {description}
       </div>
       <div class="flex flex-row justify-between items-center">
-        <p transition:name={`${formattedDate}-${id}`}>{formattedDate}</p>
+        <p transition:name={`${formattedDate}-${slug}`}>{formattedDate}</p>
         <a
-          transition:name={`${tag}-${id}`}
+          transition:name={`${tag}-${slug}`}
           class="animate-underline"
-          href={`${baseURL}/blog/tags/${tag}`}
+          href={tagPath(tag, locale)}
         >
           #{tag}
         </a>

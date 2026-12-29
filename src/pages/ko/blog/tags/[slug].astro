@@ -1,0 +1,10 @@
+---
+import TagPage from "@/components/pages/TagPage.astro";
+import { getTagPaths, type TagPageProps } from "@/lib/posts";
+
+export const getStaticPaths = () => getTagPaths("ko");
+
+type Props = TagPageProps;
+---
+
+<TagPage {...Astro.props} />

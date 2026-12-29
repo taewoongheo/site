@@ -1,0 +1,62 @@
+---
+import {
+  type Alternates,
+  LOCALES,
+  LOCALE_ENGLISH_NAMES,
+  LOCALE_NAMES,
+  type Locale,
+} from "@/lib/i18n";
+
+interface Props {
+  /** Language of the page being shown. */
+  current: Locale;
+  /** URL of this page in each language it exists in. */
+  alternates: Alternates;
+}
+
+const { current, alternates } = Astro.props;
+---
+
+<nav aria-label="Language">
+  <ul class="flex items-center gap-1.5 text-sm">
+    {
+      LOCALES.map((locale, index) => (
+        <li class="flex items-center gap-1.5">
+          {index > 0 && (
+            <span aria-hidden="true" class="opacity-30">
+              /
+            </span>
+          )}
+          {locale === current ? (
+            <span
+              aria-current="true"
+              aria-label={LOCALE_NAMES[locale]}
+              class="font-semibold"
+            >
+              {locale.toUpperCase()}
+            </span>
+          ) : alternates[locale] ? (
+            <a
+              href={alternates[locale]}
+              hreflang={locale}
+              lang={locale}
+              aria-label={LOCALE_NAMES[locale]}
+              class="animate-underline animate-opacity"
+            >
+              {locale.toUpperCase()}
+            </a>
+          ) : (
+            <span
+              aria-disabled="true"
+              aria-label={`${LOCALE_ENGLISH_NAMES[locale]} (not available)`}
+              title={`Not available in ${LOCALE_ENGLISH_NAMES[locale]}`}
+              class="opacity-30 cursor-not-allowed"
+            >
+              {locale.toUpperCase()}
+            </span>
+          )}
+        </li>
+      ))
+    }
+  </ul>
+</nav>

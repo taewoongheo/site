@@ -1,23 +1,10 @@
 ---
-import Blog from "@/layouts/Blog.astro";
-import { type CollectionEntry, getCollection, render } from "astro:content";
+import PostPage from "@/components/pages/PostPage.astro";
+import { getPostPaths, type PostPageProps } from "@/lib/posts";
 
-export async function getStaticPaths() {
-  const posts = await getCollection("blog");
-  return posts.map((post) => ({
-    params: { slug: post.id },
-    props: post,
-  }));
-}
+export const getStaticPaths = () => getPostPaths("en");
 
-type Props = CollectionEntry<"blog">;
-
-const post = Astro.props;
-const { Content } = await render(post);
+type Props = PostPageProps;
 ---
 
-<Blog post={post}>
-  <article class="prose font-sans">
-    <Content />
-  </article>
-</Blog>
+<PostPage {...Astro.props} />

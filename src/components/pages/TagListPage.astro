@@ -1,0 +1,41 @@
+---
+import HeadingWithLink from "@/components/HeadingWithLink.astro";
+import Base from "@/layouts/Base.astro";
+import { type Locale, alternatesFor, localizePath } from "@/lib/i18n";
+import { getTagCounts, tagPath } from "@/lib/posts";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const tagCounts = await getTagCounts(locale);
+---
+
+<Base locale={locale} alternates={alternatesFor("/blog/tags")}>
+  <main class="section-stack">
+    <header>
+      <HeadingWithLink
+        title="Blog #tags"
+        link="see all posts"
+        href={localizePath("/blog", locale)}
+      />
+    </header>
+    <nav aria-label="Blog tags navigation">
+      <ul class="list-none flex flex-col gap-3">
+        {
+          Object.entries(tagCounts).map(([tag, count]) => (
+            <li>
+              <a href={tagPath(tag, locale)} class="flex gap-1">
+                <h3 class="text-2xl animate-underline">#{tag}</h3>
+                <span class="text-2xl" aria-label={`${count} posts`}>
+                  ({count})
+                </span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+  </main>
+</Base>

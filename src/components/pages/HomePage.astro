@@ -1,0 +1,39 @@
+---
+import About from "@/components/About.astro";
+import HeadingWithLink from "@/components/HeadingWithLink.astro";
+import RecentPosts from "@/components/RecentPosts.astro";
+// import RecentProjects from "@/components/RecentProjects.astro";
+import Base from "@/layouts/Base.astro";
+import { type Locale, alternatesFor, localizePath } from "@/lib/i18n";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+---
+
+<Base locale={locale} alternates={alternatesFor("/")}>
+  <main class="flex flex-col gap-12">
+    <section class="section-stack" aria-label="About" lang="en">
+      <h2 class="text-3xl font-bold">About</h2>
+      <About />
+    </section>
+    <section class="section-stack" aria-label="Recent posts">
+      <HeadingWithLink
+        title="Recent posts"
+        link="see all posts"
+        href={localizePath("/blog", locale)}
+      />
+      <RecentPosts locale={locale} limit={3} />
+    </section>
+    <!-- <section class="section-stack" aria-label="Recent projects">
+      <HeadingWithLink
+        title="Recent projects"
+        link="see all projects"
+        href={`${baseURL}/projects`}
+      />
+      <RecentProjects />
+    </section> -->
+  </main>
+</Base>

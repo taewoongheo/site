@@ -1,32 +1,10 @@
 ---
-import HeadingWithLink from "@/components/HeadingWithLink.astro";
-import RecentPosts from "@/components/RecentPosts.astro";
-import Base from "@/layouts/Base.astro";
-import { getCollection } from "astro:content";
-import { baseURL } from "@/lib/url";
+import TagPage from "@/components/pages/TagPage.astro";
+import { getTagPaths, type TagPageProps } from "@/lib/posts";
 
-export async function getStaticPaths() {
-  const posts = await getCollection("blog");
-  return posts.map((post) => ({
-    params: { slug: post.data.tag },
-    props: post,
-  }));
-}
+export const getStaticPaths = () => getTagPaths("en");
 
-const { slug } = Astro.params;
+type Props = TagPageProps;
 ---
 
-<Base>
-  <main class="w-full flex flex-col gap-6">
-    <header>
-      <HeadingWithLink
-        title={`Blog #${slug}`}
-        link="see all tags"
-        href={`${baseURL}/blog/tags`}
-      />
-    </header>
-    <section aria-label={`Posts tagged with ${slug}`}>
-      <RecentPosts tag={slug} />
-    </section>
-  </main>
-</Base>
+<TagPage {...Astro.props} />

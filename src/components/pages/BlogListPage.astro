@@ -1,0 +1,27 @@
+---
+import HeadingWithLink from "@/components/HeadingWithLink.astro";
+import RecentPosts from "@/components/RecentPosts.astro";
+import Base from "@/layouts/Base.astro";
+import { type Locale, alternatesFor, localizePath } from "@/lib/i18n";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+---
+
+<Base locale={locale} alternates={alternatesFor("/blog")}>
+  <main class="w-full section-stack">
+    <header>
+      <HeadingWithLink
+        title="Blog"
+        link="see all tags"
+        href={localizePath("/blog/tags", locale)}
+      />
+    </header>
+    <section aria-label="Blog posts list">
+      <RecentPosts locale={locale} />
+    </section>
+  </main>
+</Base>

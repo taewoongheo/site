@@ -1,15 +1,19 @@
 ---
-import { getCollection } from "astro:content";
 import BlogCard from "@/components/BlogCard.astro";
+import { type Locale } from "@/lib/i18n";
+import { getPosts } from "@/lib/posts";
 
-const { limit, tag } = Astro.props;
+interface Props {
+  locale: Locale;
+  limit?: number | undefined;
+  tag?: string | undefined;
+}
 
-const posts = (await getCollection("blog")).sort(
-  (a, b) =>
-    new Date(b.data.pubDate).getTime() - new Date(a.data.pubDate).getTime()
-);
+const { locale, limit, tag } = Astro.props;
+
+const posts = await getPosts(locale);
 const filteredPosts = tag
-  ? posts.filter((post) => post.data.tag.includes(tag))
+  ? posts.filter((post) => post.entry.data.tag === tag)
   : posts;
 const limitPosts = limit ? filteredPosts.slice(0, limit) : filteredPosts;
 ---
@@ -18,7 +22,7 @@ const limitPosts = limit ? filteredPosts.slice(0, limit) : filteredPosts;
   {
     limitPosts.map((post) => (
       <li>
-        <BlogCard post={post} slug={post.id} />
+        <BlogCard post={post} locale={locale} />
       </li>
     ))
   }

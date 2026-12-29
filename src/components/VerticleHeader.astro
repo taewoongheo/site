@@ -1,11 +1,27 @@
 ---
+import LangSwitch from "@/components/LangSwitch.astro";
+import {
+  type Alternates,
+  DEFAULT_LOCALE,
+  type Locale,
+  localizePath,
+} from "@/lib/i18n";
 import { baseURL } from "@/lib/url";
+
+interface Props {
+  locale?: Locale | undefined;
+  lang?: string | undefined;
+  alternates?: Alternates | undefined;
+}
+
+const { locale, lang, alternates = {} } = Astro.props;
+const linkLocale = locale ?? DEFAULT_LOCALE;
 ---
 
 <div class="section-stack">
   <div class="flex flex-col items-start gap-2">
     <a
-      href={`${baseURL}/`}
+      href={localizePath("/", linkLocale)}
       class="animate-underline text-xl lg:text-[22px] font-medium whitespace-nowrap"
       >Taewoong Heo</a
     >
@@ -17,6 +33,14 @@ import { baseURL } from "@/lib/url";
         <img src={`${baseURL}/x.svg`} alt="X" />
       </a>
     </div>
+    {
+      locale && (
+        <LangSwitch
+          current={lang === "en" ? "en" : "ko"}
+          alternates={alternates}
+        />
+      )
+    }
   </div>
   <!-- <nav>
     <ul class="flex flex-col gap-2">
