@@ -1,0 +1,183 @@
+---
+title: "Fixing 3D Transform Aliasing in RN on iOS: How Mobile GPUs Work"
+tag: "React Native"
+pubDate: "2026-03-21"
+description: "How mobile GPUs work, from their architecture to offscreen rendering, and how I fixed aliasing with shouldRasterizeIOS."
+lang: "en"
+---
+
+import Image from "@/components/Image";
+
+I applied a 3D transform to a _React Native_ `View`, and its edges came out aliased. The larger the rotation angle, the worse it got.
+
+- `react-native`: 0.81.5
+
+<Image
+  src="/images/posts/3dTransformAliasing/1.webp"
+  alt="3d transform aliasing"
+/>
+
+## Why Aliasing Happens
+
+Graphics on screen are turned into pixels through rasterization. Rasterization is the process of converting vectors into pixels, and it has three main steps.
+
+1. Compute the coordinates
+2. Sampling: check whether the center of each pixel is inside the shape
+3. Fill in the color
+
+<Image
+  src="/images/posts/3dTransformAliasing/5.webp"
+  alt="rasterization"
+  size="sm"
+/>
+
+So when a `View` is drawn at an angle, how should those pixels be filled?
+
+<Image
+  src="/images/posts/3dTransformAliasing/6.webp"
+  alt="rasterization"
+  size="sm"
+/>
+
+The GPU can only answer one of two ways: "inside the shape" or "outside the shape". So a slanted edge doesn't line up with the pixel grid, and you get stair-stepping.
+
+The way to fix this is AA (anti-aliasing). There are several kinds of AA.
+
+- SSAA (Super-Sample): render at a higher resolution, then downscale
+- MSAA (Multi-Sample): decide coverage with multiple sample points at pixel boundaries
+- FXAA/TAA: post-process edge blur, or frame accumulation
+
+But RN doesn't apply AA by default.
+
+## Enabling AA with `borderRadius`
+
+It just isn't applied by default. RN does have AA. It uses coverage-based AA: during offscreen masking, it computes the alpha of each edge pixel from its partial coverage and blends the pixel with the background, which reduces aliasing.
+
+The simplest way to enable this AA in RN is to add the `borderRadius` property.
+
+```tsx
+<View
+  style={{
+    width: 100,
+    height: 100,
+    transform: [{ rotate: "45deg" }],
+    borderRadius: 1, // add an invisible borderRadius
+  }}
+/>
+```
+
+<Image
+  src="/images/posts/3dTransformAliasing/2.webp"
+  alt="3d transform aliasing"
+/>
+
+You can see that the stair-stepping along the edges of the white `View` is reduced.
+
+Besides `borderRadius`, properties like `opacity` and `shadow` also enable AA. These properties trigger AA because RN uses native iOS views internally, and the native layer only does AA when one of these properties is present. So why was it designed to apply AA only when certain properties are present, instead of enabling it by default?
+
+## The TBDR Architecture
+
+Mobile devices have limited power and battery. Memory reads and writes are the main cause of power draw and heat, so a mobile GPU can't increase its memory bandwidth by much.
+
+Here is how the TBDR architecture of modern mobile GPUs works within that constraint. To understand TBDR, you first need the concept of a render pass. A render pass is the set of steps the GPU goes through to draw the screen once, and it goes like this.
+
+1. **Create the frame buffer**: the memory that stores the screen's pixel data. The GPU writes to the frame buffer
+2. **draw**: geometry (compute the vertex positions of primitives) + fragment (compute pixel color values)
+3. **composition**: composite the computed layers
+
+### IMR
+
+Early on, GPUs used IMR (Immediate Mode Rendering), which draws an object as soon as its draw command comes in. Because it draws immediately no matter where the primitive is, it ends up accessing the whole frame buffer, and the cache hit rate is bound to be low. It's an inefficient design for an environment like mobile, where memory bandwidth is limited and there is no dedicated VRAM.
+
+### TBIMR
+
+TBIMR (Tile-Based Immediate Mode Rendering) came along to improve on this. It splits the frame into tiles, then works out which vertices belong to each tile. In the process, a primitive gets split across several tiles.
+
+<Image src="/images/posts/3dTransformAliasing/tile.gif" alt="tbimr" />
+
+The important part is that it handles the geometry and fragment stages of the render pass separately. Because it only accesses a limited tile region, cache misses drop sharply. The frame buffer memory region shrinks to the size of a tile, so on-chip memory can be used efficiently, and parallel processing becomes possible.
+
+In short:
+
+- IMR: for each draw command, geometry → fragment → write
+- TBIMR: finish all geometry, then fragment per tile → write per tile
+
+### TBDR
+
+Finally, TBDR (Tile-Based Deferred Rendering) is TBIMR with an HSR (Hidden Surface Removal) step added. It runs a depth test after rasterization and before the fragment stage, so fragment shading is skipped altogether for hidden pixels. This cuts unnecessary computation and improves power efficiency.
+
+## Offscreen Rendering
+
+In the TBDR architecture, the usual flow is that the GPU computes pixels tile by tile and stores them to the frame buffer.
+
+Things change when a property that needs post-processing shows up, such as `borderRadius` or `opacity`. These properties need the layer's edge pixels to be cut away with masking, and a separate buffer called an offscreen buffer is allocated to do that.
+
+This happens before the main render pass. To summarize:
+
+#### **Without OSR**
+
+1. geometry
+2. HSR
+3. fragment
+4. composition
+5. write to the frame buffer
+
+#### **With OSR**
+
+**Pass 1: offscreen pass**
+
+1. allocate the offscreen buffer
+2. geometry & rasterize
+3. HSR: this pass usually has only one layer, so every pixel passes
+4. fragment & masking
+5. write to the offscreen buffer (store)
+
+**Pass 2: main pass**
+
+1. geometry
+2. HSR
+3. load the offscreen data: an extra read happens here
+4. composition
+5. write to the frame buffer
+
+With OSR, there is one more write and one more load for the offscreen buffer. Memory bandwidth usage goes up, so mobile platforms don't enable AA by default, to avoid this performance bottleneck.
+
+## It Wasn't Perfect AA After All
+
+But when I looked again, there was a problem. AA was applied correctly to the outer white border, but faint stair-stepping was still visible along the edges of the image inside.
+
+<Image
+  src="/images/posts/3dTransformAliasing/3.webp"
+  alt="3d transform aliasing"
+/>
+
+This is a limit of regular OSR. Regular OSR separates the layers that need masking, masks each one offscreen on its own, and composites them at the end. The boundaries between layers aren't interpolated separately, so faint stair-stepping remains.
+
+## shouldRasterizeIOS
+
+Adding RN's `shouldRasterizeIOS` prop fixes this.
+
+<Image
+  src="/images/posts/3dTransformAliasing/4.webp"
+  alt="3d transform aliasing"
+/>
+
+Instead of separating the layers and running OSR on each as before, `shouldRasterizeIOS` composites the layers of that view hierarchy into a single bitmap. Then it caches the result in an offscreen buffer. After that, when the bitmap is rendered, it is loaded from the offscreen buffer, rotation and AA (bilinear filtering) are applied in the main render pass, and the result is stored to the frame buffer.
+
+So there are two differences from regular OSR.
+
+1. It reuses the cached bitmap instead of going through OSR every time
+2. It uses a bitmap that is composited from the start, instead of compositing separate layers
+
+This fixes the faint stair-stepping. `borderRadius` anti-aliases each layer individually, but `shouldRasterizeIOS` applies AA to the merged bitmap itself, so interpolation is applied across layers and the result is much smoother.
+
+Of course, `shouldRasterizeIOS` can use more memory to cache the bitmap. So it's best to use it on elements that don't change often.
+
+In my case, I applied it to the items of a `FlatList`. `FlatList` does its own virtualization, so the cache is released when an off-screen item unmounts, and the items themselves rarely change. I decided that made it a good fit for shouldRasterizeIOS.
+
+### References
+
+- [게임 그래픽 설정시 최대 난관인거 (안티앨리어싱)](https://youtu.be/_c_ffkt9Lio) (in Korean)
+- [GPU Framebuffer - Samsung](https://developer.samsung.com/galaxy-gamedev/resources/articles/gpu-framebuffer.html)
+- [Tile-based GPUs - Arm](https://developer.arm.com/documentation/102662/0100/Tile-based-GPUs)
+- [PowerVR Tile-Based Rendering - Imagination](https://blog.imaginationtech.com/a-look-at-the-powervr-graphics-architecture-tile-based-rendering/)

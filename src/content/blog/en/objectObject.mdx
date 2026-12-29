@@ -1,0 +1,172 @@
+---
+title: "What Is [object Object]? Digging All the Way Down"
+tag: "Javascript"
+pubDate: "2025-09-16"
+description: "Why [Object object] is printed, explained along with prototypes."
+lang: "en"
+---
+
+I ran into _[object Object]_ while I was in the middle of reviewing JavaScript. Since I was reviewing JavaScript anyway, I wanted to go through every corner of it, so I decided to find out what this really was.
+
+This post covers what _[object Object]_ is and how the **prototype** and the **prototype chain** hidden underneath it work.
+
+## _[object Object]_
+
+```js
+const obj = { x: 1 };
+
+console.log(obj); // { 'x' : 1 }
+console.log(obj + ""); // [object Object]
+```
+
+Logging `obj` directly shows the object as it is. But when you add the string `''` to it, `[object Object]` is printed. This is because the object was implicitly converted to a string.
+
+So what happens internally when an object is converted to a string?
+
+The JavaScript engine calls the toString method internally. This method returns the object in the form **[object Type]**, which is why the result is `[object Object]`.
+
+But all I did was declare an object literal, and it calls a `toString` method. I never defined it, so where was it added?
+
+## Where Did toString Come From?
+
+If you've studied an object-oriented language like Java, the toString method will look familiar.
+
+```java
+class Obj {}
+
+Obj obj = new Obj();
+System.out.println(obj.toString());
+```
+
+In Java, a subclass can use toString without implementing it itself. That's because every class inherits this method from its superclass, Object.
+
+JavaScript is similar. The `toString` method from earlier comes from the top-level class, Object.
+
+However, JavaScript implements **prototype-based inheritance**, not class-based inheritance.
+
+## prototype
+
+A prototype is an object in which a parent object defines the properties it shares with its child objects. For example, if a parent object defines a method on the prototype object, its child objects can use that method too.
+
+The prototype object is represented by the **[[Prototype]]** internal slot.
+
+The prototype chain links parent objects and child objects.
+
+The prototype chain ends at **Object.prototype**. To reach it from a child object, you can use the **\_\_proto\_\_** accessor property.
+
+> Since ES6, `Object.getPrototypeOf` is recommended instead of **\_\_proto\_\_**.
+
+In fact, all of JavaScript's built-in objects are instances of **Object**. They're connected to it through their prototypes. This means that built-in objects can use the methods on **Object.prototype** too.
+
+```js
+Function.prototype.__proto__ === Object.prototype; // true
+Array.prototype.__proto__ === Object.prototype;   // true
+RegExp.prototype.__proto__ === Object.prototype; // true
+Promise.prototype.__proto__ === Object.prototype;  // true
+...
+```
+
+Which prototype object **[[Prototype]]** points to is determined by how the object was created.
+
+- For an object literal, the prototype is Object.prototype.
+- For an instance created with a constructor function, the prototype is ConstructorFunction.prototype.
+- For an object created with the **_Object.create()_** method, the object passed as the argument is set as the prototype.
+
+So for `{} (object literal)`, the prototype is **Object.prototype**.
+
+```js
+{}.__proto__ === Object.prototype; //true
+```
+
+### prototype chain
+
+Prototype objects are connected by the prototype chain.
+
+When a method is called, the lookup follows the prototype chain like this.
+
+- Check whether the method exists in the scope of the object it was called on.
+- If it doesn't, follow the prototype chain to **[[Prototype]]**. Then check whether the method exists in that scope.
+- Repeat this until the method is found.
+- The method is defined on Object.prototype, the end of the prototype chain. Run that one.
+
+This is also why **overriding** works.
+
+```js
+const obj = {
+  toString() {
+    return "my obj";
+  },
+};
+
+console.log(obj + ""); // "my obj"
+```
+
+## Object.prototype.toString()
+
+To sum up so far:
+
+- [object Object] is the result of an object being evaluated as a string.
+- When an object is evaluated as a string, toString runs.
+- The object literal looks for it on itself.
+- It isn't on the object literal itself, so the lookup follows the prototype chain and finds toString on Object.prototype.
+
+In the end, what runs is Object.prototype.toString().
+
+## Everything Starts from Object
+
+This section looks at how the prototype chain works in a bit more detail.
+
+JavaScript supports 8 types in total: 7 primitive types plus the object type.
+
+- **Boolean**
+- **Number**
+- **String**
+- **Symbol**
+- **BigInt**
+- **Undefined**
+- **Null**
+
+Every type except **null** and **undefined** has a wrapper object. What matters is that these wrapper objects are all instances of **Object**. This means that **when primitive values are temporarily converted to wrapper objects, they can access Object's properties**.
+
+```js
+Boolean instanceof Object; //true
+Number instanceof Object; //true
+String instanceof Object; //true
+Symbol instanceof Object; //true
+BigInt instanceof Object; //true
+undefined instanceof Object; //false
+null instanceof Object; //false
+```
+
+In fact, **we've watched primitive values get converted to wrapper objects to find a method** many times, whether we noticed it or not. Here's an example.
+
+```js
+"hello".hasOwnProperty("toString"); // false
+```
+
+First, getting false as the result means the function exists and was executed.
+
+The `"hello"` string itself is a primitive. But when you call a function on it, it gets wrapped in a String wrapper object internally.
+
+Then the engine tries to find the `hasOwnProperty` method on String.prototype. But **this method isn't on String.prototype, so the engine follows the prototype chain to Object.prototype, finds the method there and runs it.**
+
+## What About Properties That Can't Be Shared?
+
+Some properties can't be shared. For example, there's **Object.freeze**, the method that "freezes an object".
+
+This method does literally that: it makes the properties of an "object" unchangeable. Could you use it on a number primitive like **123**?
+
+The answer is "no". Methods like this, which only apply to objects themselves, aren't shared through the prototype. They're defined as static methods.
+
+Other built-in objects like Array, Date and String also define "functions that can only be run on that type (constructor)" as static methods.
+
+This is the difference between the two ways of calling a method.
+
+- Prototype method: a primitive value (or rather its wrapper object) calls it through the prototype chain, as in "hello".toUpperCase()
+- Static method: the constructor (Object.~) calls it directly, as in Object.freeze()
+
+#### References
+
+- [ECMAScript® 2025 Language Specification](https://tc39.es/ecma262/multipage/fundamental-objects.html#sec-object.prototype.tostring)
+- [자바스크립트에서 [object Object] 가 대체 뭘까?](https://medium.com/%EC%98%A4%EB%8A%98%EC%9D%98-%ED%94%84%EB%A1%9C%EA%B7%B8%EB%9E%98%EB%B0%8D/%EC%9E%90%EB%B0%94%EC%8A%A4%ED%81%AC%EB%A6%BD%ED%8A%B8%EC%97%90%EC%84%9C-object-object-%EA%B0%80-%EB%8C%80%EC%B2%B4-%EB%AD%98%EA%B9%8C-fe55b754e709) (in Korean)
+- [JavaScript data types and data structures](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Data_structures)

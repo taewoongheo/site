@@ -1,0 +1,259 @@
+---
+title: "Implementing FCM Push Notifications in Expo on iOS"
+tag: "React Native"
+pubDate: "2026-03-02"
+description: "How I implemented APNs push notifications through FCM in an Expo iOS app, and where I got stuck."
+lang: "en"
+---
+
+import Image from "@/components/Image";
+
+I implemented FCM-based push notifications in an _Expo_ iOS app. Push notifications generally need a separate backend server, and they use APNs (Apple Push Notification service).
+
+There are two ways to implement push notifications.
+
+- Use APNs directly
+- Go through FCM
+
+When you use APNs directly, the backend calls the APNs API itself.
+
+- Backend → APNs → notification on the device
+
+The downsides are that this only supports iOS, and that token setup and permission management are relatively complicated.
+
+So I chose to go through FCM (Firebase Cloud Messaging). The backend sends a request to FCM, and FCM calls APNs on its behalf.
+
+- Backend → FCM → APNs → notification on the device
+
+The advantages are that it handles Android along with iOS, and that token management gets easier too.
+
+## Setup
+
+First, check `Push Notifications` on the `bundle ID` so the app is allowed to use push notifications. You can find the `bundle ID` under Apple Developer → Certificates, Identifiers & Profiles → Identifiers.
+
+<Image
+  src="/images/posts/fcmPushNotification/1.webp"
+  alt="Push Notifications capability setting"
+/>
+
+Next, you need to create a key under Keys in Certificates, Identifiers & Profiles. A key is a private key file that an outside service uses to authenticate itself to Apple's servers when it needs an Apple capability (for example push or Sign in with Apple). Apple's servers look at the outside service's key file and confirm that the service is authenticated. In this case FCM sends the requests to APNs directly, so the key file has to go to FCM. When you create the key, enable `Apple Push Notifications service (APNs)` for it.
+
+<Image src="/images/posts/fcmPushNotification/2.webp" alt="Creating an APNs key" />
+
+- Be careful not to lose the `.p8` file you download at this step
+- Set it to Sandbox & Production so push notifications arrive in both the test and production environments
+
+Now go to the Firebase Console, create a project, and add an iOS app. The iOS app's `bundle ID` has to exactly match the `bundle ID` of the app that has the push notification capability. Download `GoogleService-Info.plist` too.
+
+<Image
+  src="/images/posts/fcmPushNotification/3.webp"
+  alt="Creating an iOS app in Firebase"
+/>
+
+Next, go to the "Cloud Messaging" tab and give the FCM server the key file you created earlier. In the "Apple app configuration" section, you'll see the iOS app you just created. Upload the `.p8` you downloaded earlier under APNs Authentication Key. Enter the Key ID and Team ID as well.
+
+<Image src="/images/posts/fcmPushNotification/4.webp" alt="Registering the APNs key in FCM" />
+
+Finally, put the `GoogleService-Info.plist` file in the app code, and add its path and the other required settings to `app.json`.
+
+<Image
+  src="/images/posts/fcmPushNotification/5.webp"
+  alt="app.json settings"
+  size="sm"
+/>
+
+```tsx
+  ios: {
+    infoPlist: {
+	  // ...
+      UIBackgroundModes: ['remote-notification'],
+    },
+    entitlements: {
+      'aps-environment': 'production',
+    },
+    googleServicesFile: './GoogleService-Info.plist',
+    // ...
+  }
+```
+
+- `UIBackgroundModes`: lets the app receive remote push notifications while it is in the background
+- `entitlements`: sets the APNs server environment
+  - production
+  - development (sandbox)
+  - Must match the environment of the key (`.p8`) you created earlier
+
+## Implementation
+
+Required libraries
+
+- @react-native-firebase/app
+  - Firebase core
+  - Reads `GoogleService-Info.plist` and initializes Firebase
+- @react-native-firebase/messaging
+  - The FCM module. Push features such as getting a token (`getToken`), requesting permission (`requestPermission`), and handlers for incoming notifications
+
+For readability, I split the implementation into utility functions and a hook. The utility file defines the functions that are needed, and the hook uses them to do the initialization.
+
+1. Request permission
+
+```tsx
+import messaging from "@react-native-firebase/messaging";
+
+export async function requestPushPermission(): Promise<boolean> {
+  const authStatus = await messaging().requestPermission();
+
+  return (
+    authStatus === messaging.AuthorizationStatus.AUTHORIZED ||
+    authStatus === messaging.AuthorizationStatus.PROVISIONAL
+  );
+}
+```
+
+- `messaging().requestPermission()` shows the user the notification permission prompt
+- Returns true if the status is `AUTHORIZED` (allowed) or `PROVISIONAL` (quiet notifications)
+
+2. Get the token + send it to the backend server
+
+```tsx
+export async function registerPushToken(): Promise<void> {
+  const token = await messaging().getToken(); // get the fcm token
+  await sendTokenToServer(token);
+}
+
+async function sendTokenToServer(token: string): Promise<void> {
+  await apiClient.post("/fcm", { fcmToken: token }); // send the token to the backend
+}
+```
+
+- Get an FCM token with `messaging().getToken()` and store it on the backend
+- The backend server uses this token to call the FCM API and send a push
+
+3. Detect token refresh
+
+```tsx
+export function onTokenRefresh(callback?: (token: string) => void): () => void {
+  return messaging().onTokenRefresh(async (token) => {
+    await sendTokenToServer(token);
+    callback?.(token);
+  });
+}
+```
+
+- The token is not permanent. It changes in these cases
+  - The app is deleted and reinstalled
+  - The app is restored on a new device
+  - The app's data is cleared
+  - Firebase refreshes it on its own
+- Update the token with `messaging().onTokenRefresh()`
+- It registers an event listener internally
+
+4. Notification tap handlers
+
+```tsx
+/** Notification tap handler for the background/quit state */
+export function onNotificationOpened(
+  callback: (message: FirebaseMessagingTypes.RemoteMessage) => void,
+): () => void {
+  return messaging().onNotificationOpenedApp(callback);
+}
+
+/** When the app is opened from the quit state by a notification tap */
+export async function getInitialNotification(): Promise<FirebaseMessagingTypes.RemoteMessage | null> {
+  return messaging().getInitialNotification();
+}
+```
+
+- Decides what to do when a notification is tapped
+- `messaging().onNotificationOpenedApp()`
+  - Runs the given callback when the app is in the background/quit state
+  - It registers an event listener. `callback` runs on every tap
+- `messaging().getInitialNotification()`
+  - When a notification is tapped while the app is closed, the OS launches the app. This returns the notification data to the app at that point
+  - No event listener. It's checked only once, at startup from a fully closed state
+
+5. The hook
+
+```tsx
+export function usePushNotification() {
+  useEffect(() => {
+    let unsubscribeRefresh: (() => void) | undefined;
+    let unsubscribeOpened: (() => void) | undefined;
+
+    async function setup() {
+      try {
+        const permitted = await requestPushPermission(); // whether notifications are allowed
+        if (!permitted) return;
+
+        await registerPushToken(); // get the fcm token and send it to the backend
+
+        unsubscribeRefresh = onTokenRefresh(); // fcm token refresh
+
+        unsubscribeOpened = onNotificationOpened((_message) => {
+          // TODO: handle the app being opened by a notification tap (deep links, etc.)
+        });
+
+        // when opened from the quit state by a notification tap
+        const initialNotification = await getInitialNotification();
+        if (initialNotification) {
+          // TODO: handle the initial notification
+        }
+      } catch (error) {
+        console.warn("Push notification setup failed:", error);
+      }
+    }
+
+    setup();
+
+    return () => {
+      unsubscribeRefresh?.();
+      unsubscribeOpened?.();
+    };
+  }, [accessToken, router]);
+}
+```
+
+- `onNotificationOpened` (`messaging().onNotificationOpenedApp()`) and `onTokenRefresh` (`messaging().onTokenRefresh`) register event listeners, so they have to be removed in the cleanup
+
+## Where I Got Stuck
+
+### You Can't Test on the Simulator
+
+The simulator can't register with the APNs servers, because getting an APNs device token requires real hardware.
+
+In my case, I tested on a real device through Ad Hoc distribution.
+
+You do this by setting `distribution: "internal"` in `eas.json`. Of course, you have to register the device first.
+
+```json
+{
+  // ...
+  "build": {
+    // ...
+    "preview": {
+      "distribution": "internal",
+      "channel": "preview"
+    }
+  }
+}
+```
+
+After you build with the `preview` profile, you can ship later JS changes quickly with `eas update` and test them.
+
+```
+// build
+eas build --profile preview --platform ios
+
+// JS update
+eas update --channel preview
+```
+
+### Matching the APNs Environment Exactly
+
+The APNs servers are split into `production` and `sandbox`.
+
+<Image src="/images/posts/fcmPushNotification/6.webp" alt="APNs environments" />
+
+When the app sends a request to APNs, the provisioning profile decides the actual environment, and the value set in `entitlements` is overwritten.
+
+- That doesn't mean you can leave out the `entitlements` setting. Without the declaration, the push notification entitlement may not be included in the app binary
+- In other words, the provisioning profile decides which environment is used, and `entitlements` is what declares "this app uses push"

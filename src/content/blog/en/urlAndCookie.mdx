@@ -1,0 +1,123 @@
+---
+title: "Sharing State with a WebView: URL vs. Cookies"
+description: "Why I chose the URL over cookies to share state such as the language between an app and its WebView, with an analysis of the race conditions."
+pubDate: "2026-02-07"
+tag: "React Native"
+lang: "en"
+---
+
+This is a follow-up to my earlier post, [Monorepo i18n Architecture](https://twheo.dev/blog/monorepoi18n/).
+
+A quick summary of that post:
+
+- A monorepo with an app (_Expo_) and a web app (_Next.js_)
+- The language set in the app also had to be shared with the web
+- I considered two ways to share it
+  - The `URL` approach: send the language in a query parameter, then parse it on the web and apply it
+  - The event listener approach: inject `JS` that creates an event into the WebView, then share the language through it
+- Both had pros and cons
+  - With the `URL` approach, a language change midway isn't synced to the web
+  - With the event listener approach, the language changes after rendering, which causes a flicker
+- I chose the `URL` approach in the end. I thought the flicker was the most serious problem, and the language doesn't change while the WebView is open
+
+The `URL` approach was reliable because it delivers the state for certain at initial load. But as the project grew, a new concern came up. Every time there was more state to share besides the language, such as the theme (dark/light mode) or user info, I had to edit the query parameters by hand at every call site.
+
+The simplest fix is to move the `URL` logic into a separate component and raise cohesion. But I looked around in case there was another way or something I had missed before, and I found an alternative: cookies.
+
+Unlike a custom header, a cookie only has to be set once and the browser sends it with every request on its own, so it looked very convenient. When I implemented it, the code was clean and it seemed to work well.
+
+But cookies had a few problems of their own, so I couldn't use them.
+
+## Why Can't I Use Cookies?
+
+The biggest reason was a _race condition_. The _race condition_ was between setting the cookie and the WebView's request. There were more places where a _race condition_ could happen than I expected.
+
+The first was the communication time between `JS` and native inside the app (_Expo_). The cookie is set from `JS`, and that has to be applied on the native side. The WebView request has to happen after the cookie is applied on the native side, and the problem was that I couldn't guarantee this, because communication between `JS` and native is asynchronous. If the asynchronous cookie write on the native side is delayed for some reason and the WebView request happens first, the WebView makes the request without the cookie.
+
+The second is the _race condition_ inside each native platform (_iOS_, _Android_). _iOS_ manages the WebView and the app as separate processes. So it's up to the OS to pass the app's cookies to the web. The WebView could make its request before the cookie is set, that is, before the mirroring has finished.
+
+_Android_ had a similar problem. For performance, _Android_ keeps cookies in memory for a while and later does a `flush` to use them. The problem is that I don't know when the `flush` happens. So if the WebView request happens before the `flush`, the cookie isn't set.
+
+- A `flush` means the data in memory is written to disk.
+
+The root of all these problems is that the order isn't guaranteed between the WebView's network request and the lifecycle that guarantees the data's physical boundary and the state's stability, which runs at its own speed.
+
+## Why Is the `URL` Approach Safe?
+
+The `URL` approach is very deterministic. At the moment the WebView makes its request, all the information it needs is in the `URL` string itself. Unlike setting a cookie, there's no earlier step the request depends on that runs asynchronously, so it's much more reliable.
+
+It also matters that server components (_SSR_) can read the state right away through `searchParams`, so there's no flicker.
+
+## How Can I Improve It?
+
+I solved the cohesion problem with the _URL Builder_ pattern and a shared component. At the same time, I encapsulated the `URL` building logic to lower coupling. All shared state is managed as global state, so the app and the WebView can react when a setting changes.
+
+```tsx
+// Function that builds the URI
+const buildUri = (
+  baseUrl: string,
+  route: string,
+  params: Record<string, string | undefined>,
+) => {
+  const url = new URL(
+    `${baseUrl}${route.startsWith("/") ? route : `/${route}`}`,
+  );
+
+  Object.entries(params).forEach(([key, value]) => {
+    if (value) {
+      url.searchParams.set(key, value);
+    }
+  });
+
+  return url.toString();
+};
+
+// Shared WebView component
+export function CustomWebView({
+  route,
+  renderError,
+  ...props
+}: CustomWebViewProps) {
+  const { language } = useLanguage();
+
+  const source = useMemo(() => {
+    const uri = buildUri(getWebViewBaseURL(), route, { lang: language });
+    return {
+      uri,
+    };
+  }, [route, language]);
+
+  return (
+    <WebView
+      {...props}
+      source={source}
+      renderLoading={() => (
+        <WebViewLoadingView>
+          <LoadingSpinner />
+        </WebViewLoadingView>
+      )}
+      renderError={renderError}
+    />
+  );
+}
+```
+
+Inside the WebView (_Next.js_), the state received through `searchParams` is used right away on the server side to initialize _i18n_. Thanks to that, I could render a fully synced screen with no _Hydration_ mismatch error.
+
+```tsx
+export default function I18nLayout({
+  children,
+  searchParams,
+}: {
+  children: ReactNode;
+  searchParams: { lang?: string };
+}) {
+  const lang = searchParams.lang || DEFAULT_LANG;
+  // Initialize i18n right on the server (no Hydration Mismatch!)
+  const i18n = initI18n(lang);
+
+  return <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;
+}
+```
+
+In the end, the cookie implementation had worked only because I got lucky. It reminded me again that when I implement something, I need to look carefully at how it works, whether there are other options, and so on.

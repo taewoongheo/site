@@ -1,0 +1,237 @@
+---
+title: "i18n in a Monorepo: Architecture and Troubleshooting"
+tag: "Architecture"
+pubDate: "2025-12-29"
+description: "Designing an architecture that solves problems such as platform dependencies in a shared package and syncing language changes."
+lang: "en"
+---
+
+import Terminal from "@/components/Terminal";
+
+This post covers how I built an i18n architecture in an _Expo_ + _Next.js_ monorepo.
+
+_Expo_ and _Next.js_ have different runtimes. I tried this because I thought sharing the i18n logic between them would make the code highly cohesive. The same approach can also be applied to other business logic, so I expected it to be quite useful.
+
+I used _Expo_ for the native app and _Next.js_ for the WebView.
+
+The versions are as follows.
+
+- _expo_: ^54.0.27
+- _Next.js_: 16.0.7
+- _i18next_: ^25.7.1
+- _react-i18next_: ^16.4.0
+
+I mostly cover the problems that come up when two environments with different runtimes (Native, Web) share i18n logic. I recorded how I came to understand the bundler's static analysis and applied the _DI_ (dependency injection) and _IoC_ (inversion of control) patterns to make the structure more flexible.
+
+## Sharing the i18n Object
+
+**The most important rule to know before starting is that the native side is the source of truth for the language setting.** The native side reads the language from _MMKV_, an asynchronous local store, and initializes with it. The WebView receives the language from the native side. So the WebView can't change the language on its own. I designed it this way to prevent data inconsistency by fixing the source of the data.
+
+I create the `i18n` object in a shared package. The `i18n` object reads the value stored in _MMKV_ directly and initializes with it.
+
+```ts
+import i18n from "i18next";
+import { initReactI18next } from "react-i18next";
+import { MMKV } from "react-native-mmkv";
+import ko from "./locales/ko.json";
+import en from "./locales/en.json";
+
+const storage = new MMKV();
+const savedLanguage = storage.getString("language") || "en";
+
+i18n.use(initReactI18next).init({
+  resources: { en, ko },
+  lng: savedLanguage,
+  fallbackLng: "en",
+  interpolation: { escapeValue: false },
+});
+
+export default i18n;
+```
+
+The folder structure looks like this.
+
+```
+├── apps
+│   ├── expo-app (Native)
+│   │   └── src/App.tsx
+│   └── next-app (WebView)
+│       └── src/app/layout.tsx
+└── packages
+    └── i18n
+        ├── src/index.ts (i18n setup logic)
+        ├── locales/ (translation JSON files)
+        └── package.json
+```
+
+I tried to import this shared `i18n` object directly in both the native app and the WebView.
+
+## The Build Error
+
+<Terminal
+  code={`Module not found: Can't resolve 'react-native-mmkv'
+> 1 | import { MMKV } from 'react-native-mmkv';
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+`}
+  variant="error"
+/>
+
+The WebView build failed. The `react-native-mmkv` package needs a native bridge, so it doesn't exist on the web (_Next.js_).
+
+What about branching with an `if` statement? That fails too.
+
+```ts
+// Branch so that MMKV is used only when the platform is not web
+if (Platform.OS !== "web") {
+  const storage = new MMKV();
+  savedLanguage = storage.getString("language") || "ko";
+}
+
+// ... i18n.init logic
+```
+
+The branch still fails because of how _ESM_ (ECMAScript Modules) is statically analyzed. Static analysis is the step where the bundler does tree shaking, parsing, dependency resolution and so on before the code runs.
+
+_CJS_ code is parsed too, but it loads modules with the `require` function, so conditional loading was possible to some extent. An _ESM_ `import`, however, is evaluated statically at the top level. **So if the module doesn't exist at build time, you always get an error.**
+
+> Of course, most _CJS_ code is also checked during static analysis. But if `require` gets something dynamic instead of a string (the module name), for example a variable, the bundler gives up on static analysis. So no error occurs. Still, this isn't recommended for stability reasons.
+
+`react-native-mmkv` is a native module, so the error comes from trying to reference a native library that doesn't exist on the web.
+
+**The WebView code must not include a native module at all, so I concluded this was an architectural flaw.** In fact, my code had several flaws.
+
+- _DIP_ (dependency inversion principle) violation: the high-level translation logic depends on the low-level MMKV implementation.
+- _SRP_ (single responsibility principle) violation: the package is responsible for both translation and storage lookup.
+- _OCP_ (open-closed principle) violation: adding a platform means the code has to change.
+
+## Improving the Architecture
+
+The fix is to remove the dependency on _MMKV_ altogether.
+
+So I changed it to take the initial language as a parameter. This is the _DI_ (Dependency Injection) pattern, because the package only defines the feature of 'deciding the initial language' and the implementation is injected from outside. This way it doesn't have to include any _MMKV_ code.
+
+```ts
+import locales from "@pado/locales";
+import i18n from "i18next";
+import { initReactI18next } from "react-i18next";
+
+export const initI18n = (currentLanguage: string | undefined) => {
+  if (!i18n.isInitialized) {
+    i18n.use(initReactI18next).init({
+      resources: {
+        ...locales,
+      },
+      lng: currentLanguage,
+      fallbackLng: "en",
+      interpolation: {
+        escapeValue: false,
+      },
+      react: {
+        useSuspense: false,
+      },
+    });
+  }
+
+  return i18n;
+};
+```
+
+You can also see _IoC_ (Inversion of Control) at work. The `i18n` object no longer picks the storage itself. It hands control to the outside and uses the storage it is given.
+
+`initI18n` is now a pure function. So who injects the actual dependency (`lang`)? Each app's entry point does. *Expo*'s `App.tsx` and *Next.js*'s `layout.tsx` take that role.
+
+It also satisfies the _OCP_ (Open-closed principle). Even if another WebView is added, the existing code doesn't change.
+
+## Connecting Isolated Runtimes
+
+In this structure, the native app and the WebView each call `initI18n` on their own, so the two instances don't share anything. When the native side changes the language, the WebView doesn't know and sets its own initial language. So I needed a sync strategy.
+
+> Of course, even if the native app and the WebView both used the `i18n` object itself as before, it wouldn't be shared at runtime. The runtimes themselves are different.
+
+There are two main sync strategies.
+
+- The URL approach
+- The event listener approach
+
+### The URL Approach
+
+First, with the _URL_ approach, the native side sends the language as a query parameter of the `url` when it initializes the _WebView_.
+
+```tsx
+// expo
+export default function LangPage() {
+  const { language, changeLanguage } = useLanguage(); // get the current language
+
+  const url = `http://localhost:3000?lang=${language}`;
+
+  return (
+    <View>
+      ...
+      <View className="w-full h-full mt-2">
+        <WebView source={{ uri: url }} />
+      </View>
+    </View>
+  );
+}
+
+// next.js
+export default function I18nLayout({
+  children,
+  searchParams,
+}: {
+  children: ReactNode;
+  searchParams: { lang?: string };
+}) {
+  const lang = searchParams.lang || DEFAULT_LANG;
+  // Initialize i18n right on the server (no Hydration Mismatch!)
+  const i18n = initI18n(lang);
+
+  return <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;
+}
+```
+
+- _Next.js_ has to check the type of `window` because the _App Router_ uses server components by default, where the `window` object may not exist.
+
+The WebView parses the _URL_ and initializes `i18n` with the language it gets. The advantage of this approach is that it's relatively simple to implement.
+
+But because the _URL_ sets the WebView's language, **when the language changes on the native side, the WebView has to be loaded again with a new _URL_.** That causes a flicker.
+
+### The Event Listener Approach
+
+The event listener approach uses `injectedJavascript` to pass the native side's 'current language' in real time. The WebView can detect a language change on the native side through an event listener.
+
+```tsx
+// expo
+const changeWebViewLanguage = (newLang: string) => {
+  const script = `
+    window.dispatchEvent(new CustomEvent('changeLanguage', { 
+      detail: { lang: '${newLang}' } 
+    }));
+  `;
+  webViewRef.current?.injectJavaScript(script);
+};
+
+// next.js
+useEffect(() => {
+  const handleLanguageChange = (event: any) => {
+    const newLang = event.detail.lang;
+    i18n.changeLanguage(newLang); // swap only the language right away, without a reload
+  };
+
+  window.addEventListener("changeLanguage", handleLanguageChange);
+  return () =>
+    window.removeEventListener("changeLanguage", handleLanguageChange);
+}, []);
+```
+
+This approach is relatively complex to implement, but it has no flicker. The existing _URL_ stays the same and the WebView only has to detect the event.
+
+## Conclusion
+
+I chose the _URL_ approach. **The biggest reason was that it is `stateless`.** **The _URL_ is the web's most basic state store.** **With the _URL_ alone and no complex event bridge, it guarantees idempotency: the same screen can be rendered at any time.**
+
+The flicker wasn't a problem either. In this app the language is changed on a separate 'Settings' page, and a settings page is usually built as a native view. So by the time the user is on the settings page, the WebView is already unmounted (unless the settings page itself uses a WebView). **Rendering the WebView again after changing the language is exactly the same as mounting it for the first time.** So unless a WebView is going to be shown together with the settings page, I thought the _URL_ approach was the right one.
+
+Changing the language isn't a frequent action anyway, and **I judged that reloading the WebView to reset it to the most certain state is also better for data consistency.**
+
+**In the end, this reminded me again that it matters more to choose the technology that best fits our service's current UX flow and ease of maintenance than to choose the perfect one.**

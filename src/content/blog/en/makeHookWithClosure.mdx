@@ -1,0 +1,323 @@
+---
+title: "Getting Comfortable with Closures by Implementing useState"
+tag: "Javascript"
+pubDate: "2025-10-31"
+description: "Implementing useState by hand to understand closures, stale closures, and how state management and encapsulation work."
+lang: "en"
+---
+
+When I first studied JavaScript, closures were one of the concepts that felt most unfamiliar.
+
+A closure is an inner function that remembers the scope it was declared in, so it ==can access that scope even when it's called from outside==. It's easier to understand in code.
+
+```js
+function outer() {
+  const value = 0;
+
+  function inner() {
+    return value + 10;
+  }
+
+  return inner;
+}
+
+const inner = outer();
+inner(); // 10
+```
+
+The `outer` function finished when it returned `inner`. But the `inner` function can still access value, which was declared in the `outer` scope. That's because inner references outer's scope, so the scope stays in memory. This is a closure.
+
+Closures have two main uses.
+
+- State management
+- Information hiding (private)
+
+I thought _React hooks_ were a good example of both. So in this post I implement _useState_, one of the React hooks, using closures.
+
+If you know the basics of closures but aren't comfortable with them yet, this post should help.
+
+If you follow along and implement it yourself, you'll get a clear understanding of the following.
+
+- How closures work
+- Mistakes you can make when using closures
+- How React hooks use closures
+
+## useState
+
+useState is a hook that manages state and lets you re-render a component by changing the value.
+
+You change state with the setState function.
+
+So I'll keep state as an internal variable, make setState a closure, and expose it to the outside. This is probably the most basic form.
+
+```js
+function useState(initialValue) {
+  let _state = initialValue;
+
+  function setState(newValue) {
+    _state = newValue;
+  }
+
+  return [_state, setState];
+}
+```
+
+The function returns state and setState, and its lifetime ends right away. But thanks to the closure, even after the outer function (useState) has finished, the internal variable `_state` is still reachable through the inner function (setState).
+
+Then I tried changing the state.
+
+```js
+const [state, setState] = useState(0);
+
+console.log(state); // 0;
+setCount(10);
+console.log(state); // 0;
+```
+
+But the result is strange. The value doesn't update. Why?
+
+It's because the `state` variable just holds the initial value ==0==. Even if setState changes the internal variable, the value that was already assigned doesn't change (pass-by-value).
+
+So I added a function that returns the updated state.
+
+```js
+function useState(initialValue) {
+  let _state = initialValue;
+
+  function getState() {
+    return _state;
+  }
+
+  function setState(newValue) {
+    _state = newValue;
+  }
+
+  return [getState, setState];
+}
+
+const [getState, setState] = useState(0);
+
+console.log(getState()); // 0
+setState(10);
+console.log(getState()); // 10
+```
+
+Now the state changed through the closure shows up correctly. Here the getter captures the same lexical environment as setState. **In other words, the two functions share the same environment, so the getter can see the state that setState changed.** State management and encapsulation both work as they should.
+
+Next, to get closer to the real hook, I'll change the part that reads the state from a function to a variable.
+
+```js
+const React = (function () {
+  let _state;
+
+  return {
+    render(Component) {
+      const component = Component();
+      component.render();
+      return component;
+    },
+    useState(initialValue) {
+      _state = _state || initialValue;
+
+      function setState(newValue) {
+        _state = newValue;
+      }
+
+      return [_state, setState];
+    },
+  };
+})();
+
+function Counter() {
+  const [count, setCount] = React.useState(0);
+
+  return {
+    click: () => setCount(count + 1),
+    render: () => console.log(count),
+  };
+}
+
+const counter = React.render(Counter); // 0
+counter.click(); // the state changes
+React.render(Counter); // 1
+```
+
+The _React_ object has `_state`, which represents the state. It's an IIFE that creates an object with the `render` and `useState` functions and returns it right away. In the process, the returned `useState` becomes a closure that references `_state`.
+
+Note that in real React, a re-render happens automatically when a variable that a hook references changes, but I left that out for the purposes of this post. Instead, I call the `render` function myself. I also had the `Counter` component return the setState that works inside it, so it can be run from outside. This is so I can implement React's behavior by hand in _vanilla JS_ and watch it.
+
+The key points here are:
+
+- Inside the `useState` function, the code references the React object's `_state`. In other words, it works as a closure.
+- Every `React.render` re-renders (runs) `Counter()`. `React.useState(0)` runs again too. If a state was saved before, `_state = _state || initialValue;` uses the previously saved `_state`.
+
+## How Does React Manage the State of Multiple Hooks?
+
+It looks fairly complete, but there's actually a problem. Right now it can only manage one state. That makes sense, because `_state` is the only variable that holds state.
+
+```js
+const React = (function () {
+  let _state = null;
+
+  return {
+    render(Component) {
+      const component = Component();
+      component.render();
+      return component;
+    },
+    useState(initialValue) {
+      _state = _state || initialValue;
+
+      function setState(newValue) {
+        _state = newValue;
+      }
+
+      return [_state, setState];
+    },
+  };
+  1;
+})();
+
+function Counter() {
+  const [count, setCount] = React.useState(0);
+  const [text, setText] = React.useState("initial");
+
+  return {
+    click: () => setCount(count + 1),
+    updateText: () => setText("new text"),
+    render: () => console.log("counter:", { count }, "\ntext:", { text }),
+  };
+}
+
+const counter = React.render(Counter);
+// counter: { count: 0 }
+// text: { text: 'initial' }
+
+counter.click();
+React.render(Counter);
+// counter: { count: 1 }
+// text: { text: 1 }
+
+counter.updateText();
+React.render(Counter);
+// counter: { count: 'new text' }
+// text: { text: 'new text' }
+```
+
+The `click` and `updateText` functions each update one of the two states. But if you check the result after each call, both states get updated at the same time.
+
+To fix this, **the state each hook manages has to be stored and handled separately**. For reference, [React hooks behave much like an array](https://medium.com/@ryardley/react-hooks-not-magic-just-arrays-cd4f1857236e). So I implemented it with a simple array.
+
+```js
+const React = (function () {
+  let _state = [];
+  let _idx = 0;
+
+  return {
+    render(Component) {
+      _idx = 0; // reset the index on every re-render
+      const component = Component();
+      component.render();
+      return component;
+    },
+    useState(initialValue) {
+      const idx = _idx++;
+      _state[idx] = _state[idx] || initialValue;
+
+      function setState(newValue) {
+        _state[idx] = newValue;
+      }
+
+      return [_state[idx], setState];
+    },
+  };
+  1;
+})();
+
+function Counter() {
+  const [count, setCount] = React.useState(0);
+  const [text, setText] = React.useState("initial");
+
+  return {
+    click: () => setCount(count + 1),
+    updateText: () => setText("new text"),
+    render: () => console.log("counter:", { count }, "\ntext:", { text }),
+  };
+}
+
+const counter = React.render(Counter);
+// counter: { count: 0 }
+// text: { text: 'initial' }
+
+counter.click();
+React.render(Counter);
+// counter: { count: 1 }
+// text: { text: 'initial' }
+
+counter.updateText();
+React.render(Counter);
+// counter: { count: 1 }
+// text: { text: 'new text' }
+```
+
+Now the states are managed independently. Here's a closer look at the core part, to understand how it works.
+
+```js
+useState(initialValue) {
+  // capture the current environment's index from _idx, making useState a closure that references _idx
+  // _idx has been used, so increment it
+  const idx = _idx++;
+
+  _state[idx] = _state[idx] || initialValue;
+
+  function setState(value) {
+	_state[idx] = value;
+  }
+
+  return [_state[idx], setState];
+},
+```
+
+`const idx = _idx++;` stores the index of the current state. This index has to be used again later in setState.
+
+The setState function is what captures this index in a closure. **By referencing `idx` inside the function, it can 'remember' the unique index of that state value.** Because the index is captured in the closure, calling the same function later always finds and updates the right state value.
+
+The key points are:
+
+- Each state is kept in the `_state` array
+- The `useState` hook accesses the `_state` array with `_idx`
+- At that point, `_idx` is captured through `setState`
+- Even when `setState` is called later, it **remembers the index from when it was created and accesses the right index**
+
+## Stale Closure
+
+What would go wrong if setState didn't capture the index? A _stale closure_ problem.
+
+A stale closure is **the problem of a closure referencing the environment from the wrong point in time**.
+
+For example, suppose I remove the index capture and implement it like this.
+
+```js
+    useState(initialValue) {
+      _state[_idx] = _state[_idx] || initialValue;
+
+      function setState(value) {
+        _state[_idx] = value;
+      }
+
+      return [_state[_idx++], setState];
+    },
+```
+
+The setState function does capture `_idx` in its closure, but it ends up **referencing the shared variable `_idx` itself**, which React manages globally.
+
+Once the `Counter` component finishes rendering, the final value of `_idx` is ==2== (in this example). After that, whether you call `setCount` or `setText`, both functions look at the current value of `_idx`, which is ==2==, so they reference and change the same state value.
+
+So far I've used useState to look at how closures are used and at the stale closure problem. This shows that closures are more than a difficult concept. In modern libraries like React, they work as **the core mechanism that manages 'state' safely and independently**.
+
+## References
+
+- [https://developer.mozilla.org/en-US/docs/Web/JavaScript/Closures](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Closures)
+- [https://inpa.tistory.com/entry/JS-%F0%9F%93%9A-%ED%81%B4%EB%A1%9C%EC%A0%80](https://inpa.tistory.com/entry/JS-%F0%9F%93%9A-%ED%81%B4%EB%A1%9C%EC%A0%80
+- [https://hewonjeong.github.io/deep-dive-how-do-react-hooks-really-work-ko/](https://hewonjeong.github.io/deep-dive-how-do-react-hooks-really-work-ko/)
+- [https://medium.com/@ryardley/react-hooks-not-magic-just-arrays-cd4f1857236e](https://medium.com/@ryardley/react-hooks-not-magic-just-arrays-cd4f1857236e)

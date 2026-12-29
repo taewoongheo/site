@@ -1,0 +1,126 @@
+---
+title: "Fixing a Render-Blocking Waterfall During Font Loading"
+tag: "Next.js"
+pubDate: "2026-03-07"
+description: "I ran into a render-blocking waterfall while loading fonts in a Next.js 16 project. I looked into render blocking in detail and wrote up how I fixed the waterfall."
+lang: "en"
+---
+
+I ran into a render-blocking waterfall while loading fonts in a Next.js 16 project. I looked into render blocking in detail and wrote up how I fixed the waterfall.
+
+At the time, I was loading the font from a CSS file like this.
+
+```css
+@import url("https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap");
+```
+
+The CSS file is loaded from the HTML. When the browser reaches a `<link>`, it sends a request to the network thread. Then it starts reading the downloaded CSS file, and only when it reaches the `@import` does it request the font CSS from the new URL.
+
+- Parse HTML → download CSS → parse CSS → request font CSS
+
+So loading the CSS file blocks rendering, and the font request inside that file blocks rendering once more, as a waterfall.
+
+```html
+<!-- index.html example -->
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Travel Cart</title>
+
+    <!-- The browser stops painting here until globals.css is downloaded. -->
+    <link rel="stylesheet" href="/styles/globals.css" />
+  </head>
+  <body>
+    <!-- The browser hasn't reached this point yet. The screen is blank -->
+    <h1>Hello!</h1>
+  </body>
+</html>
+```
+
+## Render Blocking
+
+Render blocking means rendering is held up in the browser. To render, the browser has to parse the HTML and CSS and then build the render tree.
+
+In the case above, rendering was blocked to read the CSS file because of this default browser behavior.
+
+What if the browser ignored the CSS and rendered the HTML alone first? You would see a flicker: unstyled content appears for a moment, and then the styles are applied. This is called FOUC (Flash Of Unstyled Content).
+
+JS blocks too, by the way, but the difference is that it's parser blocking, not render blocking. Parser blocking stops parsing, that is, the reading itself. When the browser reaches a `<script>` tag while reading the HTML, it stops parsing at that point and loads the JS. It was designed this way because JS can control both the HTML and the CSS.
+
+### Async Loading
+
+JS can avoid parser blocking with `async` and `defer`.
+
+- `async` downloads the JS asynchronously. Parsing doesn't stop during the download. The script runs as soon as the download finishes, and HTML parsing stops while it runs.
+- `defer` also downloads the JS asynchronously. But it runs after the HTML has been parsed, so there's no parser blocking.
+
+So is there async loading for CSS too? There is: `media="print"`. If you declare `media="print"`, the browser decides that it doesn't need that CSS file for rendering and doesn't block on it (a workaround). The trade-off is that it renders with the HTML alone, without the CSS, so FOUC can happen.
+
+## The Fix
+
+### Removing the Waterfall
+
+The waterfall has to be fixed first. The fix is simple: declare the font in `<head>` together with the CSS file. I also added `preconnect` so it can be fetched faster.
+
+```html
+<!-- index.html example (the output when applied in layout.tsx) -->
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Travel Cart</title>
+
+    <!-- preconnect -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      rel="preconnect"
+      href="https://fonts.gstatic.com"
+      crossorigin="anonymous"
+    />
+
+    <!-- The Google Fonts download and the globals.css download run in parallel -->
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined&display=swap"
+    />
+    <link rel="stylesheet" href="/styles/globals.css" />
+  </head>
+  <body>
+    <h1>Hello!</h1>
+  </body>
+</html>
+```
+
+`preconnect` is like telling the browser, "connect ahead of time to the server you'll fetch resources from." It does the steps a network connection needs, such as DNS and the TCP handshake, in advance. The `crossorigin` attribute is required here.
+
+Font files (`.woff2` and so on) follow the CORS policy for security reasons. Without `crossorigin`, the browser sets up the connection in advance, then drops it and opens a new one. That makes the `preconnect` useless.
+
+You can also see `display=swap` on the font. The `display` property sets how the font is displayed when it loads late.
+
+- `block`: wait until the font loads
+- `swap`: show the fallback font first, then swap when the font loads
+  - Improves LCP, but watch out for layout shift (UX)
+- `fallback`: wait briefly (100ms), then show the fallback font, and swap when the font loads
+- `optional`: wait very briefly, and if the font hasn't arrived, settle on the fallback font
+
+### Minimizing Render Blocking
+
+So how can render blocking be minimized? It comes down to loading the font fast. So I used `next/font`.
+
+`next/font` works by including the font files in the build and serving them from the same web server. The advantage is that there is no connection to an external server, so the extra connection cost goes away.
+
+- Another advantage is that it generates `size-adjust`
+- `size-adjust` is a property that prevents the layout shift caused by the size difference between the fallback font and the custom font
+- It adjusts the fallback font to match the size of the custom font
+
+```js
+import { MaterialSymbols } from "next/font/google";
+
+const icons = MaterialSymbols({
+  weight: ["400", "700"],
+  display: "swap",
+});
+```
+
+That said, including the font in the build isn't always the right answer. If the request comes from somewhere physically far from the web server, it's actually faster to download from *Google Fonts*, which has CDN servers around the world. Of course, *Vercel* also has CDN servers around the world, so using `next/font` is fairly fast.

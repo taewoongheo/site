@@ -1,0 +1,203 @@
+---
+title: "How I Chose a Package Manager for a Monorepo with Expo and Next.js"
+tag: "Package_Manager"
+pubDate: "2025-12-14"
+description: "Why I chose Yarn Berry over pnpm, and how I manage dependencies with Constraints and Zero-Install."
+lang: "en"
+---
+
+import Image from "@/components/Image";
+import Terminal from "@/components/Terminal";
+
+When I set up a monorepo with _Expo_ and _Next.js_, I chose _Yarn Berry_ as the package manager. I wanted to use _PnP_ and _Zero-Install_ to improve things like dependency management and CI. Above all, I liked that **PnP mode manages dependencies more strictly than other package managers**. I had struggled before with tangled dependency versions.
+
+This is what I expected from 'strict dependency management'.
+
+- Preventing phantom dependencies
+- Reproducibility that keeps the local, CI and build environments identical
+- Constraints against version mismatches across workspaces and dependency rule violations
+
+I did feel PnP's strictness during development. While building a shared _ESLint_ package, I installed ESLint only at the root by mistake and not in the Next.js app. The moment I ran `yarn run lint` in Next.js, it threw an error saying it couldn't find ESLint.
+
+<Terminal
+  code={`Usage Error: Couldn't find a script named "eslint".`}
+  variant="error"
+/>
+
+What would have happened with _npm_? Following Node.js's default module resolution, it would have walked up the parent directories (`../node_modules`), found ESLint at the root and run without a problem. **This is an example of Yarn Berry's strict dependency management paying off.**
+
+## The Conflict with Expo
+
+The problem came from Expo. PnP worked well in Next.js but didn't work in Expo. When I ran `yarn run lint`, _Metro_ couldn't find the module and threw an error.
+
+<Terminal code={`error: Error: Unable to resolve module react-native from /Users/taewoongheo/monorepo/apps/expo/index.js: react-native could not be found within the project or in these directories:
+  node_modules
+  ../../node_modules
+
+> 1 | import { AppRegistry } from 'react-native';
+
+    |                              ^
+
+2 | import App from './App';
+3 | import { name as appName } from './app.json';`} variant="error" />
+
+I looked into the cause, and **it turned out that PnP can't be used with Expo.** Metro Bundler and native modules are built on the assumption that a physical `node_modules` path exists.
+
+I could have customized the Metro config to support PnP, but I judged that it would make maintenance far too complex. What matters is building the product, and I thought I'd end up working for the tool instead, which gets the priorities backwards.
+
+In the end I used node-modules mode instead of PnP mode.
+
+```
+// .yarnrc.yml
+node-linker: node-modules
+```
+
+node-modules mode generates a flat node_modules. That gives the same structure as npm v3 and Yarn v1, which can cause phantom dependencies. I was drifting further from the strict dependency management I had expected at the start.
+
+So what about _pnpm_?
+
+Instead of flattening node_modules, pnpm **manages packages with symbolic links.** This physically blocks phantom dependencies and saves a lot of disk space.
+
+If I can't use PnP and end up with phantom dependencies, wouldn't it be better to use pnpm, which blocks them physically? But in the end I chose Yarn.
+
+## Why I Didn't Switch to pnpm
+
+I stayed with Yarn instead of moving to pnpm. The biggest reason was that **pnpm's physical structure couldn't be used with Expo either.**
+
+To use pnpm with Expo, you have to set the `shamefully-hoist=true` option, which is the same as generating a flat node_modules. So phantom dependencies can come back.
+
+- https://github.com/expo/eas-cli/issues/2789
+
+<Image src="/images/posts/monorepoPM/flat.png" alt="flat" />
+
+For example, say package A and package B each require a different version of package C as a transitive dependency. In a flat structure, hoisting moves only one version up to the top level. As a result, you can use package C directly even though you never installed it yourself.
+
+In other words, **as long as I used Expo, it was hard to block phantom dependencies completely, whatever tool I used.**
+
+## Which Package Manager to Use
+
+With Expo taking away pnpm's 'physical structure advantage', I needed **logical constraints** that could control the project without relying on the file system. This is where Yarn Berry stood out.
+
+Even after falling back to a flat node-modules structure, Yarn still offers _Yarn Constraints_ and Zero-Install. I couldn't block phantom dependencies completely, so I tried to make up for it as much as possible with Yarn's logical constraints.
+
+### Yarn Constraints
+
+**This feature lets you enforce rules in code, such as one dependency version across all packages or rules for `package.json` fields.** pnpm can do something similar with a `pnpmfile.cjs` hook or a third-party tool like _syncpack_, but Yarn Berry is different in that it provides this as a built-in API with a strong type system.
+
+I applied rules to singleton packages, dev tools and so on. The code below is part of my project's config.
+
+```js
+//yarn.config.cjs
+
+// @ts-check
+
+const MUST_BE_PEER_IN_PACKAGES = [
+  // React ecosystem
+  "react",
+  "react-dom",
+  // ...
+];
+
+const SINGLETON_PACKAGES = {
+  // Utility libraries
+  "tailwind-merge": "^3.4.0",
+  zod: "^4.1.13",
+  // ...
+};
+
+const DEV_TOOL_PACKAGES = {
+  // TypeScript
+  typescript: "~5.9.2",
+
+  // Prettier (eslint can use a different config per app)
+  prettier: "^3.7.4",
+  // ...
+};
+
+module.exports = {
+  async constraints({ Yarn }) {
+    // In shared packages (packages/*), certain packages may only be used as peerDependencies
+    for (const packageName of MUST_BE_PEER_IN_PACKAGES) {
+      for (const dependency of Yarn.dependencies({ ident: packageName })) {
+        const workspacePath = dependency.workspace.cwd;
+
+        // If this is a shared package under packages/
+        if (workspacePath && workspacePath.startsWith("packages/")) {
+          // Error if declared in dependencies (devDependencies is allowed for development)
+          if (dependency.type === "dependencies") {
+            dependency.error(
+              `Shared package "${dependency.workspace.ident}" should use "${packageName}" as peerDependencies, not dependencies`
+            );
+          }
+        }
+      }
+    }
+
+    // Check version consistency of singleton packages
+    for (const [packageName, expectedVersion] of Object.entries(
+      SINGLETON_PACKAGES
+    )) {
+      for (const dependency of Yarn.dependencies({ ident: packageName })) {
+        if (dependency.type === "peerDependencies") {
+          continue;
+        }
+
+        dependency.update(expectedVersion);
+      }
+    }
+
+    // Check version consistency of dev tools
+    for (const [packageName, expectedVersion] of Object.entries(
+      DEV_TOOL_PACKAGES
+    )) {
+      for (const dependency of Yarn.dependencies({ ident: packageName })) {
+        if (dependency.type === "peerDependencies") {
+          continue;
+        }
+
+        dependency.update(expectedVersion);
+      }
+    }
+
+    // ...
+  },
+};
+```
+
+With this in place, running the command below at the root automatically fixes the versions in each workspace's `package.json`.
+
+<Terminal code={`yarn constraints --fix`} variant="command" />
+
+I judged this to be much better for maintenance and collaboration, because the architecture rules are **managed by a type-safe system** instead of scattered scripts.
+
+### Zero-Install
+
+The `node-linker: node-modules` setting means an install step (`yarn install`) is now required, but Yarn Berry's cache system still works.
+
+`.yarn/cache` stores the packages as zip files.
+
+- In PnP mode, packages are looked up directly in the zip files. Yarn intercepts Node's file system and reads the zip files directly.
+- In node-modules mode, `yarn install` only unpacks the zip files and copies them into node_modules.
+
+I'm on node-modules mode, so this isn't Zero-Install in the strict sense. But **it has the advantage of not depending on the network.** That can guarantee a stable CI/CD pipeline that isn't affected by npm registry outages or network speed.
+
+### ESLint Rule
+
+While looking for ways to block phantom dependencies, I found the `import/no-extraneous-dependencies` rule. **This rule raises an error when you import a package that isn't listed directly in `package.json`.** This made my defense against phantom dependencies a step stronger.
+
+<Terminal code={`yarn add -D eslint-plugin-import`} variant="command" />
+
+```js
+// eslint.config.js
+{
+  "rules": {
+    "import/no-extraneous-dependencies": "error"
+  }
+}
+```
+
+## Conclusion
+
+I've gone through why and how I chose Yarn for an Expo + Next.js monorepo. I tried several approaches to get strict dependency management. I concluded that with Expo, a complete defense against phantom dependencies is hard, so I tried to manage packages at the logical level with Constraints, Zero-Install, an ESLint rule and so on.
+
+Through this I learned how different package managers manage dependencies, and it was a good chance to think hard about which package manager fits my situation best.

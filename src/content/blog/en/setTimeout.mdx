@@ -1,0 +1,200 @@
+---
+title: "The Root Causes of setTimeout Timing Errors"
+description: "An analysis of the 5 main causes of setTimeout timing errors, including the event loop and browser limits (4ms, throttling)."
+pubDate: "2025-11-23"
+tag: "Javascript"
+lang: "en"
+---
+
+import Image from "@/components/Image";
+
+I used _setTimeout_ when I built the timer feature in [enflo](https://github.com/taewoongheo/enflo). But its timing errors kept me from building an accurate timer.
+
+So for this post I looked into the different causes of those errors.
+
+## What setTimeout Actually Means
+
+```js
+setTimeout(() => {
+  console.log("1s");
+}, 1000);
+```
+
+It runs a callback after a set amount of time. The first argument is the callback to run, and the second is the delay (ms).
+
+You have to understand exactly how it works here. The code above doesn't mean 'run the callback after 1000ms'. It means **'add the callback to the Callback Queue after 1000ms'**.
+
+The next section covers what the *Callback Queue* is and how it works.
+
+## Callback Queue and Event Loop
+
+The Callback Queue is where the callbacks of asynchronous tasks wait in the browser environment.
+
+<Image src="/images/posts/setTimeout/eventLoop.webp" alt="Event Loop" />
+
+- _Call Stack_: the stack that processes synchronous tasks in order
+- _Web APIs_: the set of APIs the browser provides, with multithreading support
+- _Callback Queue_: the queue that holds the callbacks of asynchronous tasks, divided into the Microtask Queue and the Macrotask Queue
+- _Event Loop_: polls the Call Stack and the Callback Queue and schedules tasks by priority
+
+Here's how it works.
+
+Synchronous tasks are processed right away on the Call Stack. When an asynchronous task (setTimeout) comes in partway through, it waits 1000ms in the Web APIs. After that, the setTimeout callback is put into the Callback Queue. At this point the Event Loop works as follows.
+
+- Check whether the Call Stack has any tasks in progress
+- If it does, process those tasks first
+- If the Call Stack is empty, move a callback waiting in the Callback Queue to the Call Stack and run it
+
+So why are asynchronous tasks handled this way? _JavaScript_ is a single-threaded language. If it also handled heavy work like network requests and file I/O synchronously, it would block, and nothing else could be done until that work finished.
+
+To solve this, the browser supports multithreaded processing through the Web APIs and manages the execution order with the event loop.
+
+Now we can tell where the bottleneck for asynchronous functions is. **The problem is that they wait until every synchronous function has been processed.** The code below checks whether that's really the case.
+
+```js
+const start = Date.now();
+
+setTimeout(() => {
+  console.log(`Elapsed: ${Date.now() - start}`);
+}, 100);
+
+// synchronous work that occupies the Call Stack for a long time
+let i = 0;
+while (i < 1000000000) i++;
+```
+
+<Image src="/images/posts/setTimeout/1.webp" alt="result1" />
+
+While the `while` loop runs, the Call Stack never empties, so the callback can't run on time. As a result, the log is printed much later than the 100ms I set.
+
+## Macrotask Queue
+
+The bottleneck doesn't come only from the Call Stack. It also comes from the relationship between the *Macrotask Queue* and the *Microtask Queue*.
+
+The Callback Queue is divided into two.
+
+- Microtask Queue
+- Macrotask Queue (Task Queue)
+
+Both hold the callbacks of asynchronous tasks, but **the difference is that the Microtask Queue gets priority when tasks are processed.**
+
+So the Event Loop's priority is **Call Stack > Microtask Queue > Macrotask Queue**.
+
+The important point is that the setTimeout callback goes into the Macrotask Queue. The Event Loop doesn't move tasks from the Macrotask Queue to the Call Stack until the Microtask Queue is completely empty. So when the Microtask Queue has a lot of work, execution is delayed.
+
+For reference, this is how the Callback Queue splits up in terms of Web APIs.
+
+- Microtask Queue: `promise.then`, `process.nextTick`, `MutationObserver`
+- Macrotask Queue: `setTimeout`, `setInterval`, `I/O`, `addEventListener`
+
+Now I'll make the Microtask Queue busier in the previous example. By the list above, `promise.then` has the higher priority, so I'll use that.
+
+```js
+const start = Date.now();
+
+setTimeout(() => {
+  console.log(`Elapsed: ${Date.now() - start}`);
+}, 100);
+
+let i = 0;
+while (i < 1000000000) i++;
+
+Promise.resolve().then(() => {
+  let i = 0;
+  while (i < 1000000000) i++;
+});
+```
+
+<Image src="/images/posts/setTimeout/2.webp" alt="result2" />
+
+With the Microtask Queue busier, you can see it takes longer than the previous result (947ms).
+
+## Browser Policies
+
+Besides the bottlenecks that come simply from a busy Call Stack or Microtask Queue, there are also bottlenecks caused by browser policies.
+
+### Minimum Delay for Nested Timers (4ms)
+
+Even if you set the delay to 0ms, the browser forces a longer delay when the timer is called recursively again and again. This is **to keep excessive timer calls from monopolizing the CPU and dragging down the performance of the whole browser.**
+
+The [HTML Living Standard](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html) specifies the following.
+
+> If nesting level is greater than 5, and timeout is less than 4, then set timeout to 4.
+
+In other words, **when timers are nested 5 or more times, the minimum delay is fixed at 4ms.**
+
+```js
+let count = 0;
+let start = Date.now();
+
+function run() {
+  console.log(`Call: ${count++}, Time: ${Date.now() - start}ms`);
+  if (count < 10) {
+    setTimeout(run, 0);
+  }
+}
+
+run();
+```
+
+<Image src="/images/posts/setTimeout/3.webp" alt="result3" />
+
+However, the result shows that **the delay starts at the 7th call**, not the 5th as the spec says.
+
+This is because, per the browser spec, the limit applies 'when the nesting level exceeds 5 (>5)', and this condition is checked when the next timer is scheduled from inside the currently running callback.
+
+That is, the 'greater than 5' condition first holds at the 6th call (Level 6), so **the 4ms delay is enforced starting with the 7th call**, the one that comes next.
+
+### Throttling in Inactive Tabs
+
+In an inactive tab, **timers of 1000ms or less are forcibly clamped to 1000ms.** That is, if the user is looking at another tab, a timer has to wait at least 1000ms before it runs.
+
+This time I'll change the earlier code to a 500ms delay and then make the tab inactive.
+
+```js
+let count = 0;
+let start = Date.now();
+
+function run() {
+  console.log(`Call: ${count++}, Time: ${Date.now() - start}ms`);
+  if (count < 20) {
+    setTimeout(run, 500);
+  }
+}
+
+run();
+```
+
+<Image src="/images/posts/setTimeout/4.webp" alt="result4" />
+
+This is the result of running the code and then switching to another tab at Call1. From the point the tab became inactive, the interval grew to 1000ms.
+
+In addition, starting with version 88, _Chrome_ introduced a policy called _Intensive Wake Up Throttling_ to save battery. Under this policy, **when a tab has been inactive for 5 minutes or more, timers are limited to running once per minute (60,000ms) instead of once per second.** So if you leave a timer open and spend 5 minutes in another tab, its update can be as much as a minute late.
+
+Of course, this doesn't always happen. Neither of the two limits applies while audio or video is playing, or during real-time communication such as a web socket.
+
+### Maximum Delay Overflow (32-bit signed integer)
+
+This one is closer to a technical limit than a browser policy. The maximum time you can set is **2<sup>31</sup> - 1 (= 2,147,483,647ms)**.
+
+This is **because the browser handles the delay as a 32-bit signed integer.** So if you pass a number over this value, an integer overflow occurs and the timer runs immediately.
+
+```js
+setTimeout(() => console.log("run"), 2147483648);
+```
+
+## Conclusion
+
+So far I've looked at the different causes of timing errors.
+
+I had thought of setTimeout as just a function that delays things, but behind it was the Event Loop and its interactions. In particular, I learned that the browser's design for handling asynchronous work efficiently in a single-threaded environment can get in the way of timer accuracy.
+
+The causes of error covered here are:
+
+- How the event loop works: the callback runs only after the Call Stack is empty, so it is affected by synchronous work
+- Pushed back by priority: execution is delayed when the Microtask Queue has a lot of work
+- Nesting limit: a minimum delay of 4ms is enforced at 5 or more levels of nesting
+- Background limit: in an inactive tab, the run interval is limited to 1 second (or 1 minute)
+- Technical limit: 32-bit integer overflow
+
+In the end, **when you build a feature that needs precise timing, you can't rely on `setTimeout` alone.** To improve accuracy, you have to correct the time difference with `requestAnimationFrame`, a `Web Worker`, or the `Date` object.

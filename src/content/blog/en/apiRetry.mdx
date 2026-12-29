@@ -1,0 +1,179 @@
+---
+title: "API Fetch Retries with Server Load in Mind"
+tag: "Network"
+pubDate: "2026-04-01"
+description: "How I designed API retry logic with exponential backoff and jitter to reduce load on a single backend server, and implemented it with TanStack Query."
+lang: "en"
+---
+
+import Image from "@/components/Image";
+
+In a toy project I'm working on, a single backend server handles both API requests and real-time sync (WebSocket) requests. I designed it this way because adding servers from the start seemed excessive. Still, a single server is vulnerable to load, so I had to cut the load wherever I could.
+
+There are many ways to reduce load. In this post I look at how to reduce it in "the logic that retries a failed API request."
+
+I used to "retry immediately" when an API request failed. But this approach doesn't reduce load. Suppose a server can handle only one request per second. If N clients arrive in the same second, it handles one and has to turn away the other N - 1 requests. If every client then retries immediately, the server handles one of those N - 1 and turns away the rest again. Repeat this and the total number of requests becomes N(N+1)/2, which is O(N^2). The more clients there are, the faster the request count grows, and the load grows with it. So I needed a different retry strategy that could reduce load.
+
+## Exponential Backoff
+
+The strategy I chose to reduce server load is exponential backoff. Exponential backoff doubles the wait time after each retry. For example, if `base` (the time that grows) is `1000ms`, the time until the next retry grows as 1000, 2000, 4000, 8000, ..., and the requests spread out.
+
+<Image
+  src="/images/posts/apiRetry/exbackoff.webp"
+  alt="exponential backoff"
+  size="md"
+/>
+
+I implemented the logic with _TanStack Query_ (`@tanstack/react-query`: `^5.95.2`). I added exponential backoff to the `retryDelay` option of `QueryProvider`.
+
+```tsx
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
+
+const RETRY_DELAY_MS = 1000;
+const MAX_RETRY_DELAY_MS = 300000;
+
+export function QueryProvider({ children }: { children: React.ReactNode }) {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retryDelay: (attemptIndex) =>
+              Math.min(RETRY_DELAY_MS * 2 ** attemptIndex, MAX_RETRY_DELAY_MS),
+          },
+        },
+      }),
+  );
+
+  return (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+}
+```
+
+- Exponential backoff is actually the default behavior in *TanStack Query*.
+- But I plan to adjust it to fit my project, so I implemented it myself.
+
+But exponential backoff alone isn't enough. If all clients send a request at the same time, wait the same interval, and retry, they end up arriving together again. This is called the thundering herd problem.
+
+## Jitter
+
+The idea for solving the thundering herd problem is fairly simple: add a small offset to each client. This is called jitter. It adds random variation to the wait time calculated by exponential backoff. With jitter, every client can send its request at a different time, which spreads the requests out.
+
+<Image src="/images/posts/apiRetry/jitter.webp" alt="jitter" size="md" />
+
+There are several kinds of jitter.
+
+- full jitter: picks a random value between 0 and the maximum delay
+- equal jitter: picks a random value from a base point, which guarantees a minimum wait
+- decorrelated jitter: randomly adjusts the next delay based on the previous delay
+
+I chose full jitter because it's the most useful for reducing server load. But because it picks a random value, there's a small chance it behaves like an immediate retry. An immediate retry doesn't leave enough time to recover from a network failure, so I added `MIN_WAIT_FLOOR_MS`, which guarantees a minimum delay.
+
+```tsx
+"use client";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
+
+const INITIAL_BACKOFF_MS = 1000;
+const MAX_RETRY_DELAY_MS = 30000;
+const MIN_WAIT_FLOOR_MS = 1000;
+
+export function QueryProvider({ children }: { children: React.ReactNode }) {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retryDelay: (attemptIndex) =>
+              Math.random() *
+                Math.min(
+                  INITIAL_BACKOFF_MS * 2 ** attemptIndex,
+                  MAX_RETRY_DELAY_MS,
+                ) +
+              MIN_WAIT_FLOOR_MS,
+          },
+        },
+      }),
+  );
+
+  return (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+}
+```
+
+I set this value to `1000ms`, based on TCP's `initRTO`. In TCP, the client sends a `SYN` and the server replies with a `SYN-ACK`. If the client sends a `SYN` and gets no response, it decides the connection wasn't established and sends the `SYN` again. The time it waits before resending the `SYN` is called the `RTO` (Retransmission Timeout). The [RFC 6298](https://datatracker.ietf.org/doc/html/rfc6298) standard recommends setting `initRTO` to 1 second (`1000ms`).
+
+> Until a round-trip time (RTT) measurement has been made... the sender MUST set RTO ← 1 second.
+
+When TCP requests are failing (the `SYN` is lost) and the application retries too quickly, the kernel keeps trying to allocate new ephemeral ports and socket resources. That wastes resources on the client device and also puts a burden on the network. Of course, on an established connection the TCP `RTO` (Dynamic RTO) can drop to around `200ms` depending on network conditions. But the application layer can't know the kernel's real-time `RTO` value exactly, and when an error occurs, the connection itself has likely been lost, so `initRTO` will probably apply again. So I set the floor to `1000ms`, the most conservative standard.
+
+## When Not to Retry
+
+Of course, some requests shouldn't be retried.
+
+- `401` (unauthenticated), `403` (forbidden), `404` (not found): do not retry
+- `POST` and `PATCH` can't guarantee idempotency: unlike `GET`, `PUT`, and `DELETE` requests, `POST` and `PATCH` aren't guaranteed to be idempotent, so a retry could write to the server twice
+- The network itself is down: a retry can't even be sent in the first place
+- Whether the page is active: there's no need to retry when the tab is inactive
+
+That said, _TanStack Query_ handles all of these internally except the branching on HTTP status, so they need no extra configuration. So I only added the handling based on `status`.
+
+```tsx
+"use client";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
+import { useState } from "react";
+
+const INITIAL_BACKOFF_MS = 1000;
+const MAX_RETRY_DELAY_MS = 30000;
+const MIN_WAIT_FLOOR_MS = 1000;
+
+export function QueryProvider({ children }: { children: React.ReactNode }) {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: (failureCount, error) => {
+              if (failureCount > 3) {
+                return false;
+              }
+
+              if (isAxiosError(error)) {
+                const status = error?.response?.status;
+                if (status && [401, 403, 404].includes(status)) {
+                  return false;
+                }
+              }
+
+              return true;
+            },
+            retryDelay: (attemptIndex) =>
+              Math.random() *
+                Math.min(
+                  INITIAL_BACKOFF_MS * 2 ** attemptIndex,
+                  MAX_RETRY_DELAY_MS,
+                ) +
+              MIN_WAIT_FLOOR_MS,
+          },
+        },
+      }),
+  );
+
+  return (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+}
+```
+
+### References
+
+- https://tanstack.com/query/v5/docs/framework/react/guides/mutations#retry
+- https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
+- https://flyingsquirrel.medium.com/api-fetch-retry로직-작성해보기-with-axios-5cb81e6345ad
+- https://velog.io/@tap_kim/implement-retry-logic-using-javascript
