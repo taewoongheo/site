@@ -22,7 +22,7 @@ export default defineConfig({
     react(),
     expressiveCode({
       plugins: [pluginLineNumbers(), pluginCollapsibleSections()],
-      themes: ["kanagawa-wave"],
+      themes: ["github-dark-default"],
     }),
     mdx(),
     sitemap(),
