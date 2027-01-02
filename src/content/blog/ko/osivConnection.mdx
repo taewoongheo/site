@@ -18,7 +18,7 @@ lang: "ko"
 
 처음에는 커넥션을 잡고 있지 않도록 메서드에 걸린 `@Transactional` 을 제거했다. 하지만 직접 확인해 보니 커넥션은 여전히 잡혀 있었다.
 
-결과적으로 OSIV 설정을 `false` 로 바꿔 문제를 해결했다. 이 글에서는 애플 계정 삭제처럼 오래 걸리는 외부 요청이 한 트랜잭션에 묶여 커넥션이 부족해지는 문제를 어떻게 해결하는지 다룬다.
+결과적으로 OSIV 설정을 `false` 로 바꿔 문제를 해결했다. 이 글에서는 애플 계정 삭제처럼 오래 걸리는 작업이 한 트랜잭션에 묶여 커넥션이 부족해지는 문제를 어떻게 해결하는지 다룬다.
 
 ## 커넥션을 얻는 시점
 
@@ -71,13 +71,13 @@ public void deleteAccount(UUID userId, String appleCode) {
 }
 ```
 
-하지만 직접 실행해 보니 커넥션은 여전히 잡혀 있었다. 애플 응답이 5초 걸릴 때 10명이 동시에 탈퇴하는 상황을 만들어 보니, 커넥션 10개가 전부 잡혀 있었고 그동안 다른 사용자의 요청은 5,090 ms 가 걸렸다.
+하지만 직접 테스트해 보니 커넥션은 여전히 잡혀 있었다.
 
 사실 이유는 위의 설명에 이미 나와 있다. ==EntityManager 는 처음 얻은 커넥션을 close 될 때까지 계속 갖고 있다.== Spring 기본 설정에서는 인터셉터가 만든 EntityManager 가 "유저 확인" 단계에서 커넥션을 얻고, 요청이 끝날 때까지 반환하지 않는다. `@Transactional` 은 커밋과 롤백을 위한 프록시를 제공할 뿐이라서, 제거해도 커넥션을 반환하는 시점은 달라지지 않는다.
 
 ## OSIV
 
-이 문제를 해결하려면 요청을 받는 시점에 EntityManager 를 생성하는 대신, 트랜잭션이 시작될 때마다 독립적인 EntityManager 를 생성하고 커밋한 뒤 바로 close 해야 한다. 이 동작은 *OSIV(Open Session In View)* 설정으로 제어할 수 있다. Spring 기본값은 `open-in-view=true` 다.
+이 문제를 해결하려면 요청을 받는 시점에 EntityManager 를 생성하는 대신, 트랜잭션이 시작될 때마다 독립적인 EntityManager 를 생성하고 커밋한 뒤 바로 close 해야 한다. 이 동작은 _OSIV(Open Session In View)_ 설정으로 제어할 수 있다. Spring 기본값은 `open-in-view=true` 다.
 
 - `open-in-view=true`: 요청을 받는 시점에 EntityManager 를 생성하고, 요청이 끝날 때 close 한다.
 - `open-in-view=false`: 트랜잭션이 시작될 때마다 EntityManager 를 생성하고, 커밋할 때 close 한다.
@@ -86,11 +86,11 @@ public void deleteAccount(UUID userId, String appleCode) {
 
 `open-in-view=false` 로 설정하면 커넥션을 계속 잡고 있는 문제를 해결할 수 있다. 물론 메서드 전체에 걸린 `@Transactional` 도 제거해야 한다.
 
-```properties
-spring.jpa.open-in-view=false
-```
-
 ```java
+// setting
+spring.jpa.open-in-view=false
+
+// service
 public void deleteAccount(UUID userId, String appleCode) {
     // EntityManager 1 생성 → 커밋 → close, 커넥션 반환
     if (!userRepository.existsById(userId)) {
@@ -107,13 +107,11 @@ public void deleteAccount(UUID userId, String appleCode) {
 - **애플 서버에 토큰 요청**: 커넥션을 들고 있지 않다.
 - **앱 내 유저 삭제**: 마찬가지로 커넥션을 사용한 뒤 반환한다.
 
-같은 상황에서 다시 측정해 보니, 애플 응답을 기다리는 동안 잡혀 있는 커넥션은 0개였고 다른 사용자의 요청은 31 ms 로 줄었다.
+같은 상황에서 다시 테스트한 결과, 애플 응답을 기다리는 동안 잡혀 있는 커넥션은 0개였다.
 
 ## 확인과 삭제 사이에 상태가 달라지는 문제
 
 처리해야 할 문제가 하나 더 있다. 유저를 확인한 뒤 삭제하기까지 애플 응답을 기다리는 동안, 다른 요청이 데이터를 바꿀 수 있다.
-
-> 참고로 이건 트랜잭션을 나눠서 생긴 문제는 아니다. 메서드 전체를 한 트랜잭션으로 묶어도 일반 `SELECT` 는 락을 걸지 않기 때문에 똑같이 생긴다.
 
 예를 들어 같은 유저의 계정 삭제 요청 A, B 가 거의 동시에 들어왔다고 해 보자.
 
@@ -132,9 +130,9 @@ B 입장에서는 분명 유저가 있는 것을 확인했는데, 막상 삭제�
 이 문제를 해결하려면 삭제하기 직전에 유저를 조회하는 `SELECT` 에 row lock 을 걸면 된다. row lock 은 이렇게 동작한다.
 
 - 락이 걸린 행은 읽을 수 있지만 쓸 수는 없다.
-- `FOR UPDATE` 를 붙인 `SELECT` 끼리는 서로 기다린다.
 - 커밋하면 락이 풀린다.
-- `UPDATE`, `DELETE` 에는 자동으로 걸리고, 일반 `SELECT` 에는 걸리지 않는다.
+- `UPDATE`, `DELETE` 에는 자동으로 걸리고, `SELECT` 에는 걸리지 않는다.
+- `FOR UPDATE` 로 명시적으로 락을 붙일 수 있으며, `SELECT` 에 붙인 경우엔 서로 기다린다.
 
 A 가 앱 내 유저를 삭제할 때 유저가 있는지 확인하는 쿼리도 일반 `SELECT` 다. 자동으로 락이 걸리지 않기 때문에 명시적으로 걸어 준다.
 

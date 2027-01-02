@@ -18,7 +18,7 @@ The problem is a slow response from Apple. The request keeps holding its connect
 
 At first I removed `@Transactional` from the method so that it would not hold a connection. But when I checked, the connection was still held.
 
-What solved it was setting OSIV to `false`. This post covers how to deal with a slow outside request, like this one to Apple, that gets tied into one transaction and leaves the server short of connections.
+What solved it was setting OSIV to `false`. This post covers how to deal with slow work, like this account deletion with Apple, that gets tied into one transaction and leaves the server short of connections.
 
 ## When a connection is acquired
 
@@ -71,13 +71,13 @@ public void deleteAccount(UUID userId, String appleCode) {
 }
 ```
 
-But when I ran it, the connection was still held. I had 10 users delete their accounts at once while Apple took 5 seconds to respond. All 10 connections were held, and another user's request took 5,090 ms in the meantime.
+But when I tested it, the connection was still held.
 
 The explanation above already has the reason. ==An EntityManager keeps the first connection it acquires until it is closed.== With Spring's default settings, the EntityManager created by the interceptor acquires a connection when it checks the user, and does not return it until the request ends. `@Transactional` only provides a proxy for commit and rollback, so removing it does not change when the connection is returned.
 
 ## OSIV
 
-To solve this, the EntityManager should not be created when the request arrives. Each transaction should create its own EntityManager when it starts and close it right after the commit. The *OSIV (Open Session In View)* setting controls this. Spring's default is `open-in-view=true`.
+To solve this, the EntityManager should not be created when the request arrives. Each transaction should create its own EntityManager when it starts and close it right after the commit. The _OSIV (Open Session In View)_ setting controls this. Spring's default is `open-in-view=true`.
 
 - `open-in-view=true`: creates an EntityManager when the request arrives and closes it when the request ends.
 - `open-in-view=false`: creates an EntityManager each time a transaction starts and closes it on commit.
@@ -86,11 +86,11 @@ To solve this, the EntityManager should not be created when the request arrives.
 
 Setting `open-in-view=false` stops the request from holding on to the connection. The `@Transactional` around the whole method has to go too.
 
-```properties
-spring.jpa.open-in-view=false
-```
-
 ```java
+// setting
+spring.jpa.open-in-view=false
+
+// service
 public void deleteAccount(UUID userId, String appleCode) {
     // EntityManager 1: create → commit → close, connection returned
     if (!userRepository.existsById(userId)) {
@@ -107,13 +107,11 @@ public void deleteAccount(UUID userId, String appleCode) {
 - **Ask Apple for a token**: holds no connection.
 - **Delete the user in the app**: uses a connection and returns it in the same way.
 
-I measured the same situation again. While the requests waited for Apple, 0 connections were held, and the other user's request dropped to 31 ms.
+I tested the same situation again, and 0 connections were held while the request waited for Apple.
 
 ## The state can change between the check and the delete
 
 There is one more problem to handle. Between checking the user and deleting it, the request waits for Apple, and another request can change the data during that time.
-
-> Splitting the transaction did not cause this. It happens just the same with the whole method in one transaction, because a plain `SELECT` takes no lock.
 
 Say two requests, A and B, to delete the same user's account arrive at almost the same time.
 
@@ -132,9 +130,9 @@ B did check that the user existed, but by the time it deletes, the user is gone.
 The fix is to take a row lock in the `SELECT` that finds the user right before the delete. A row lock works like this.
 
 - A locked row can be read but not written.
-- `SELECT` statements with `FOR UPDATE` wait for each other.
 - The lock is released on commit.
-- `UPDATE` and `DELETE` take it automatically. A plain `SELECT` does not.
+- `UPDATE` and `DELETE` take it automatically. `SELECT` does not.
+- `FOR UPDATE` takes the lock explicitly. `SELECT` statements that use it wait for each other.
 
 The query that checks for the user when A deletes it is also a plain `SELECT`. It takes no lock on its own, so I add one explicitly.
 
