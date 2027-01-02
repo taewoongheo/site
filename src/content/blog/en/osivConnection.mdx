@@ -1,90 +1,90 @@
 ---
-title: "Holding Database Connections for Less Time with the OSIV Setting"
+title: "Releasing Database Connections Sooner by Turning Off OSIV"
 tag: "JPA"
 pubDate: "2027-01-02"
-description: "Why a request kept its database connection while it waited for an outside server, and how the OSIV setting shortened that time."
+description: "Why a request held on to its database connection while waiting on an external server, and how turning off OSIV fixed it."
 lang: "en"
 ---
 
-I was building account deletion for users who sign in with Apple. A deletion request works in this order.
+I was building account deletion for users who sign in with Apple. A deletion request goes through three steps.
 
 1. Check that the user exists.
-2. Ask Apple's server for the token needed to delete the account.
-3. Register a task and delete the user in the app.
+2. Request the token needed for the deletion from Apple.
+3. Queue a task and delete the user from the app.
 
-The deletion request to Apple itself runs in a separate job queue.
+The actual deletion request to Apple runs separately, in a job queue.
 
-The problem is a slow response from Apple. The request keeps holding its connection while it waits, so the server ends up short of connections.
+The problem starts when Apple is slow to respond. The request holds its connection the whole time it waits, and the server ends up short of connections.
 
-At first I removed `@Transactional` from the method so that it would not hold a connection. But when I checked, the connection was still held.
+My first fix was to remove `@Transactional` from the method so it wouldn't hold a connection. But when I checked, the connection was still being held.
 
-What solved it was setting OSIV to `false`. This post covers how to deal with slow work, like this account deletion with Apple, that gets tied into one transaction and leaves the server short of connections.
+What fixed it was setting OSIV to `false`. This post covers how to keep slow work, such as this Apple account deletion, from tying up connections when it is wrapped in a single transaction.
 
-## When a connection is acquired
+## When the connection is acquired
 
-First we need to know who acquires a connection, when, and when it is returned. At this point the app uses Spring's default settings, and the method has `@Transactional` on it.
+Let's start with what acquires the connection, and when it is acquired and released. At this point the app is on Spring's default settings, and the method is annotated with `@Transactional`.
 
 ```java
 @Transactional
 public void deleteAccount(UUID userId, String appleCode) {
-    // Check the user
+    // Check that the user exists
     if (!userRepository.existsById(userId)) {
         return;
     }
-    // Ask Apple for a token and wait for the response
+    // Request a token from Apple. Blocks until the response arrives
     String appleToken = appleClient.requestToken(appleCode);
-    // Register the task + delete the user in the app
+    // Queue the task and delete the user from the app
     userDeletionService.deleteUser(userId, appleToken);
 }
 ```
 
-The method runs in this order.
+Here is what happens when it runs.
 
-1. When the request arrives, an interceptor creates an EntityManager.
-2. The controller calls the service method that has `@Transactional` on it.
-3. The method runs through a proxy object that handles commit and rollback.
-4. The EntityManager sends `BEGIN` to the database to start the transaction. This is when it acquires a connection from the connection pool.
-5. Every database access after that uses this connection.
-6. The connection goes back to the pool when the EntityManager is closed.
+1. A request comes in, and an interceptor creates an EntityManager.
+2. The controller calls the service method annotated with `@Transactional`.
+3. The call goes through a proxy that handles commit and rollback.
+4. To start the transaction, the EntityManager sends `BEGIN` to the database. This is when it acquires a connection from the pool.
+5. Every database call after that uses the same connection.
+6. The connection goes back to the pool when the EntityManager closes.
 
-So the EntityManager already has a connection from the moment the transaction starts. And because the interceptor created this EntityManager when the request arrived, it keeps the connection **until the request ends**. That is why the connection is held even while the request waits for Apple.
+So the EntityManager has a connection as soon as the transaction starts. But the interceptor created that EntityManager when the request came in, so it holds the connection **until the request ends**. That's why the connection stays held even while the request is waiting on Apple.
 
-## Does removing `@Transactional` return the connection?
+## Does removing `@Transactional` release the connection?
 
-So I removed `@Transactional` and let each database access in the service method create its own transaction. I expected it to work like this.
+So I removed `@Transactional` and let each database call in the service method run in its own transaction. Here is what I expected.
 
-- **Check the user**: creates its own transaction, commits, and returns the connection.
-- **Ask Apple for a token**: holds no connection.
-- **Delete the user in the app**: acquires a new connection.
+- **Check the user**: runs in its own transaction, commits, and releases the connection.
+- **Request a token from Apple**: holds no connection.
+- **Delete the user from the app**: acquires a new connection.
 
 ```java
 // @Transactional removed
 public void deleteAccount(UUID userId, String appleCode) {
-    // Transaction 1. Returns the connection on commit?
+    // Transaction 1. Connection released on commit?
     if (!userRepository.existsById(userId)) {
         return;
     }
-    // Waits without a connection?
+    // Waiting without a connection?
     String appleToken = appleClient.requestToken(appleCode);
-    // Transaction 2. Acquires a new connection?
+    // Transaction 2. New connection acquired?
     userDeletionService.deleteUser(userId, appleToken);
 }
 ```
 
-But when I tested it, the connection was still held.
+But when I tested it, the connection was still being held.
 
-The explanation above already has the reason. ==An EntityManager keeps the first connection it acquires until it is closed.== With Spring's default settings, the EntityManager created by the interceptor acquires a connection when it checks the user, and does not return it until the request ends. `@Transactional` only provides a proxy for commit and rollback, so removing it does not change when the connection is returned.
+The reason is already in the steps above. ==An EntityManager holds on to the first connection it acquires until it closes.== With Spring's defaults, the interceptor's EntityManager acquires a connection when it checks the user and doesn't release it until the request ends. All `@Transactional` does is provide a proxy for commit and rollback, so removing it doesn't change when the connection is released.
 
 ## OSIV
 
-To solve this, the EntityManager should not be created when the request arrives. Each transaction should create its own EntityManager when it starts and close it right after the commit. The _OSIV (Open Session In View)_ setting controls this. Spring's default is `open-in-view=true`.
+The fix is to stop creating the EntityManager when the request comes in. Instead, each transaction should create its own when it starts and close it right after it commits. The _OSIV (Open Session In View)_ setting controls this, and Spring's default is `open-in-view=true`.
 
-- `open-in-view=true`: creates an EntityManager when the request arrives and closes it when the request ends.
-- `open-in-view=false`: creates an EntityManager each time a transaction starts and closes it on commit.
+- `open-in-view=true`: the EntityManager is created when the request comes in and closed when the request ends.
+- `open-in-view=false`: a new EntityManager is created for each transaction and closed when it commits.
 
-> Session is Hibernate's counterpart of EntityManager. Strictly speaking it should be Open EntityManager In View, but the older name stuck. In View means that the session stays open until the view is rendered.
+> A Session is Hibernate's version of an EntityManager. Strictly speaking, the name should be Open EntityManager In View, but the older name stuck. "In View" means the session stays open until the view is rendered.
 
-Setting `open-in-view=false` stops the request from holding on to the connection. The `@Transactional` around the whole method has to go too.
+Setting `open-in-view=false` keeps the request from holding on to the connection. You also have to remove the `@Transactional` that wraps the whole method.
 
 ```java
 // setting
@@ -92,49 +92,49 @@ spring.jpa.open-in-view=false
 
 // service
 public void deleteAccount(UUID userId, String appleCode) {
-    // EntityManager 1: create → commit → close, connection returned
+    // EntityManager 1: created → commit → closed, connection released
     if (!userRepository.existsById(userId)) {
         return;
     }
     // No connection held
     String appleToken = appleClient.requestToken(appleCode);
-    // EntityManager 2: create → commit → close, connection returned
+    // EntityManager 2: created → commit → closed, connection released
     userDeletionService.deleteUser(userId, appleToken);
 }
 ```
 
-- **Check the user**: this transaction creates an EntityManager, uses a connection, and returns it.
-- **Ask Apple for a token**: holds no connection.
-- **Delete the user in the app**: uses a connection and returns it in the same way.
+- **Check the user**: the transaction creates an EntityManager, uses a connection, and releases it.
+- **Request a token from Apple**: holds no connection.
+- **Delete the user from the app**: also uses a connection and releases it.
 
-I tested the same situation again, and 0 connections were held while the request waited for Apple.
+I ran the same test again, and zero connections were held while the request waited on Apple.
 
-## The state can change between the check and the delete
+## State can change between the check and the delete
 
-There is one more problem to handle. Between checking the user and deleting it, the request waits for Apple, and another request can change the data during that time.
+There's one more problem to deal with. Between checking the user and deleting it, the request waits on Apple, and another request can change the data in the meantime.
 
-Say two requests, A and B, to delete the same user's account arrive at almost the same time.
+Say two requests to delete the same account, A and B, come in at almost the same time.
 
 ```text
 A: check the user → exists
 B: check the user → exists
-   (each asks Apple for a token)
-A: find the user to delete → exists → run DELETE (not committed yet)
-B: find the user to delete → exists → run DELETE (waits until A commits)
+   (each requests a token from Apple)
+A: look up the user to delete → exists → run DELETE (not committed yet)
+B: look up the user to delete → exists → run DELETE (blocks until A commits)
 A: commit
 B: 0 rows deleted → exception
 ```
 
-B did check that the user existed, but by the time it deletes, the user is gone. It deletes 0 rows, so an exception is thrown.
+B already confirmed that the user exists, but by the time it runs the delete, the user is gone. The delete affects 0 rows, so an exception is thrown.
 
-The fix is to take a row lock in the `SELECT` that finds the user right before the delete. A row lock works like this.
+The fix is to lock the row in the `SELECT` that looks up the user right before the delete. Here is how row locks work.
 
-- A locked row can be read but not written.
+- A locked row can still be read, but not written to.
 - The lock is released on commit.
-- `UPDATE` and `DELETE` take it automatically. `SELECT` does not.
-- `FOR UPDATE` takes the lock explicitly. `SELECT` statements that use it wait for each other.
+- `UPDATE` and `DELETE` take the lock automatically. `SELECT` doesn't.
+- You can take the lock explicitly with `FOR UPDATE`. `SELECT` statements that use it wait for each other.
 
-The query that checks for the user when A deletes it is also a plain `SELECT`. It takes no lock on its own, so I add one explicitly.
+When A deletes the user, the query that looks it up is also a plain `SELECT`. It doesn't take a lock on its own, so I add one explicitly.
 
 ```java
 public interface UserRepository extends JpaRepository<User, UUID> {
@@ -144,59 +144,59 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 }
 ```
 
-Now B waits at the `SELECT` until A commits. Then it sees that the user is gone and moves on without an exception.
+With the lock in place, B waits at its `SELECT` until A commits. It then finds that the user is gone and moves on without an exception.
 
 ```java
 @Transactional
 public void deleteUser(UUID userId, String appleToken) {
-    // Lock and check again. Skip if the user is already gone
+    // Lock the row and check again. Do nothing if the user is already gone
     userRepository.findForUpdateById(userId).ifPresent(user -> {
-        taskRepository.save(new DeletionTask(userId, appleToken)); // Register the task
+        taskRepository.save(new DeletionTask(userId, appleToken)); // Queue the task
         userRepository.delete(user);
     });
 }
 ```
 
-## Controllers can no longer use lazy loading
+## Lazy loading no longer works in controllers
 
-With `open-in-view=false`, an entity returned to the controller is detached, because its EntityManager is already closed. Lazy loading from that entity in the controller throws a `LazyInitializationException`.
+With `open-in-view=false`, an entity is already detached by the time it reaches the controller, because its EntityManager has closed. If the controller then triggers lazy loading on it, you get a `LazyInitializationException`.
 
 ```java
 @GetMapping("/users/{id}/program-name")
 public String getProgramName(@PathVariable UUID id) {
-    // The transaction is over and the EntityManager is closed. user is detached
+    // The transaction has ended and the EntityManager is closed, so user is detached
     User user = userService.findUser(id);
     // Lazy loading → LazyInitializationException
     return user.getProgram().getName();
 }
 ```
 
-I solve this with a DTO. The DTO has the fields the controller needs, and the service fills in all of them before returning it. The controller then works with a plain Java object, so there is no problem.
+The solution is a DTO. Define one with the fields the controller needs, and have the service fill in every field before returning it. The controller then works with a plain Java object, so the problem goes away.
 
-There is one thing to watch for. If a DTO references an entity, that entity can cause the same lazy loading error again. So **a DTO should only reference other DTOs**.
+One thing to watch out for: if a DTO references an entity, that entity can cause the same lazy loading error. So **a DTO should only reference other DTOs**.
 
-## An option that returns only the connection
+## An option that releases only the connection
 
-The lazy loading problem can also be solved without DTOs. Keep `open-in-view=true` and use the option below, and only the connection is returned each time a transaction ends.
+You can also solve the lazy loading problem without DTOs. If you keep `open-in-view=true` and add the option below, only the connection is released at the end of each transaction.
 
 ```properties
 spring.jpa.open-in-view=true
 spring.jpa.properties.hibernate.connection.handling_mode=DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION
 ```
 
-The EntityManager still lives as long as the request, so entities can load lazily, and the connection is no longer held either.
+The EntityManager still lives until the request ends, so entities can load lazily, and connections are no longer tied up.
 
-But lazy loading is all this option gains, so there is no reason to use it if you use DTOs. It also comes with restrictions.
+But lazy loading is the only thing you gain, so if you use DTOs there's no reason to turn it on. It also has some restrictions.
 
 - Setting an isolation level explicitly throws an exception.
-- `readOnly=true` is not passed on to the database.
+- `readOnly=true` isn't passed on to the database.
 
-Unless controllers already use entities directly in many places, there is no real reason to use this option.
+Unless your controllers already use entities directly all over the place, there's no real reason to use this option.
 
-## Closing
+## Wrapping up
 
-I now understand how the OSIV setting frees up connections. But there is one more thing to think about. ==Even with plenty of connections, a shortage of threads is still a bottleneck.==
+I now understand how the OSIV setting frees up connections. But there's one more thing to consider. ==Even with plenty of connections, running short of threads is still a bottleneck.==
 
-A thread is held until the request ends. So if a method contains slow work, the thread is held for that long as well. In that case, putting the slow request in a job queue frees up threads.
+A thread is tied up until the request ends, so any slow work inside the method ties it up for that long too. In that case, moving the slow request to a job queue frees up threads.
 
-I did not move the token request to the job queue this time, though. The Apple code used to get the token works only once and only within 5 minutes. If the user were deleted first and the token request then failed, there would be no way to try again.
+This time, though, I didn't move the token request to the job queue. The Apple code used to get the token works only once, and only within 5 minutes. If I deleted the user first and the token request then failed, there would be no way to retry.
